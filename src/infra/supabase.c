@@ -287,7 +287,8 @@ static void sb_stamps_write(const SbStamp *st, int count) {
     char buf[8192];
     size_t o = 0;
     for (int i = 0; i < count; i++) {
-        int w = snprintf(buf + o, sizeof(buf) - o, "%llu %s\n", st[i].hash, st[i].month);
+        int w = snprintf(buf + o, sizeof(buf) - o, "%llu %.*s\n", st[i].hash,
+                         (int)sizeof(st[i].month) - 1, st[i].month);
         if (w < 0 || (size_t)w >= sizeof(buf) - o) break;
         o += (size_t)w;
     }
@@ -346,7 +347,8 @@ int sb_flush(const char *const *months, int nmonths, int *errors) {
         if (in_sync && sb_nb > 0) {
             for (int i = 0; i < sb_nb && nst < SB_MONTHS_MAX; i++) {
                 if (sb_buckets[i].count <= 0) continue;
-                snprintf(stamps[nst].month, sizeof(stamps[nst].month), "%s",
+                snprintf(stamps[nst].month, sizeof(stamps[nst].month), "%.*s",
+                         (int)sizeof(stamps[nst].month) - 1,
                          sb_buckets[i].month);
                 stamps[nst].hash = sb_bucket_hash(&sb_buckets[i]);
                 nst++;
@@ -406,7 +408,8 @@ int sb_flush(const char *const *months, int nmonths, int *errors) {
         } else {
             total += b->count;
             if (nflushed < SB_MAX_BUCKETS)
-                snprintf(flushed[nflushed++], sizeof(flushed[0]), "%s", b->month);
+                snprintf(flushed[nflushed++], sizeof(flushed[0]), "%.*s",
+                         (int)sizeof(flushed[0]) - 1, b->month);
             /* запоминаем отпечаток только после успешной записи */
             int found = 0;
             for (int k = 0; k < nst; k++)
@@ -416,7 +419,8 @@ int sb_flush(const char *const *months, int nmonths, int *errors) {
                     break;
                 }
             if (!found && nst < SB_MONTHS_MAX) {
-                snprintf(stamps[nst].month, sizeof(stamps[nst].month), "%s", b->month);
+                snprintf(stamps[nst].month, sizeof(stamps[nst].month), "%.*s",
+                         (int)sizeof(stamps[nst].month) - 1, b->month);
                 stamps[nst].hash = h;
                 nst++;
             }
