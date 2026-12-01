@@ -16,7 +16,9 @@
  * каждым новым TCP+TLS — ещё и десятки мегабайт трафика) ради ответа
  * «ничего нет» большую часть дня. После пустого ответа ждём 5 минут;
  * если materialize только что добавил напоминания, reminders_wake()
- * снимает паузу, и они уходят без задержки. */
+ * снимает паузу, и они уходят без задержки.
+ * ВАЖНО: пауза — только за ПУСТОЙ ответ. Ошибка БД (sb_reminder_due < 0)
+ * паузу не включает: следующий тик опробует снова. */
 #define REMINDER_EMPTY_BACKOFF 300
 
 /* Когда следующему разу спрашивать БД (0 — можно сразу). */
@@ -196,7 +198,15 @@ int reminders_flush(const AppConfig *cfg, const TrackingService *svc) {
 
     SbReminder list[REMINDER_BATCH];
     int n = sb_reminder_due((long long)now, list, REMINDER_BATCH);
-    if (n <= 0) {
+    if (n < 0) {
+        /* Ошибка БД (сеть, 5xx, нечитаемый ответ) — это НЕ «ничего не
+           созрело»: паузу не включаем, на следующем тике (60 с) запрос
+           повторится. Иначе один 502 у Supabase молчал бы 5 минут. */
+        fprintf(stderr, "[remind] due: ошибка БД, повтор на следующем тике\n");
+        flush_next_check = 0;
+        return 0;
+    }
+    if (n == 0) {
         flush_next_check = now + REMINDER_EMPTY_BACKOFF;
         return 0;
     }
@@ -221,17 +231,34 @@ int reminders_flush(const AppConfig *cfg, const TrackingService *svc) {
                 sb_reminder_mark_sent(list[i].id);
                 continue;
             }
-            if (missing < 0) continue;    /* БД недоступна — повторим позже */
-            telegram_send_text_markup(cfg->bot_token, list[i].chat_id,
-                                      list[i].text, TRACK_INLINE_JSON);
+            if (missing < 0) {            /* БД недоступна — повторим позже */
+                fprintf(stderr, "[remind] mark check id=%lld: БД недоступна\n",
+                        list[i].id);
+                continue;
+            }
+            int st = telegram_send_text_markup(cfg->bot_token, list[i].chat_id,
+                                               list[i].text, TRACK_INLINE_JSON);
+            if (st < 200 || st > 299) {
+                /* Не помечаем sent: напоминание останется в БД и уйдёт
+                   на следующем тике (Telegram уже дал одну повторную
+                   попытку внутри telegram_send_text_markup). */
+                fprintf(stderr, "[remind] send id=%lld chat=%lld -> HTTP %d\n",
+                        list[i].id, list[i].chat_id, st);
+                continue;
+            }
             sb_reminder_mark_sent(list[i].id);
             sent++;
             continue;
         }
 
-        telegram_send_text(cfg->bot_token, list[i].chat_id, list[i].text);
-        /* Отправка без подтверждения доставки: помечаем, чтобы не зациклиться
-           на одном напоминании при сбое сети. */
+        int st = telegram_send_text(cfg->bot_token, list[i].chat_id, list[i].text);
+        if (st < 200 || st > 299) {
+            /* Не помечаем отправленным: иначе одно 502 от Bot API теряло бы
+               напоминание навсегда (раньше так и было). */
+            fprintf(stderr, "[remind] send id=%lld chat=%lld -> HTTP %d\n",
+                    list[i].id, list[i].chat_id, st);
+            continue;
+        }
         sb_reminder_mark_sent(list[i].id);
         sent++;
     }

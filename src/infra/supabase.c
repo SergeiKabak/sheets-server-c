@@ -508,6 +508,42 @@ void sb_log(const char *kind, const char *month, int rows, int ok, const char *e
         fprintf(stderr, "[supabase] sync_log -> HTTP %d (таблица создана?)\n", st);
 }
 
+long long sb_sync_log_last(const char *kind) {
+    if (!sb_on || !kind || !*kind) return 0;
+
+    char *ek = url_encode(kind);
+    if (!ek) return -1;
+
+    /* Одна строка - самое свежее событие такого вида. Ответ ~200 Б
+       ("[{\"at\":\"2026-10-03T04:00:12.123456+00:00\"}]"), в отличие от
+       самой выгрузки в Google (~120 КБ), ради которой отметка и читается. */
+    char path[256];
+    snprintf(path, sizeof(path),
+             "/sync_log?select=at&kind=eq.%s&order=at.desc&limit=1", ek);
+    free(ek);
+
+    int status = 0;
+    char *resp = sb_get(path, &status);
+    if (!resp || status < 200 || status > 299) {
+        free(resp);
+        return -1;
+    }
+
+    cJSON *arr = cJSON_Parse(resp);
+    free(resp);
+    if (!cJSON_IsArray(arr)) { cJSON_Delete(arr); return -1; }
+
+    long long at = 0;
+    cJSON *it = cJSON_GetArrayItem(arr, 0);
+    cJSON *jat = it ? cJSON_GetObjectItemCaseSensitive(it, "at") : NULL;
+    if (cJSON_IsString(jat) && jat->valuestring) {
+        time_t t = sb_parse_iso(jat->valuestring);
+        if (t > 0) at = (long long)t;
+    }
+    cJSON_Delete(arr);
+    return at;                       /* 0 — отметки такого вида нет */
+}
+
 /* ================= Чтение из SQL ================= */
 
 char *sb_get(const char *path, int *status) {
@@ -747,7 +783,7 @@ int sb_reminder_due(long long now, SbReminder *out, int max) {
     char iso[32];
     sb_epoch_iso(now, iso, sizeof(iso));
     char *ei = url_encode(iso);
-    if (!ei) return 0;
+    if (!ei) return -1;              /* не смогли даже собрать запрос */
 
     char path[512];
     snprintf(path, sizeof(path),
@@ -766,14 +802,17 @@ int sb_reminder_due(long long now, SbReminder *out, int max) {
     }
     free(ei);
 
+    /* Ошибка транспорта/БД — это НЕ «ничего не созрело»: вызывающая
+       сторона повторит запрос на следующем тике, без пятиминутной паузы
+       пустого ответа (см. reminders_flush). */
     if (!resp || status < 200 || status > 299) {
         free(resp);
-        return 0;
+        return -1;
     }
 
     cJSON *arr = cJSON_Parse(resp);
     free(resp);
-    if (!cJSON_IsArray(arr)) { cJSON_Delete(arr); return 0; }
+    if (!cJSON_IsArray(arr)) { cJSON_Delete(arr); return -1; }
 
     int n = 0;
     cJSON *it = NULL;

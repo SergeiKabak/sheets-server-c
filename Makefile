@@ -29,7 +29,7 @@ TARGET_NATIVE = server_app
 SRC = $(shell find src -name '*.c' | sort)
 INCLUDES = -Isrc
 
-.PHONY: all build run clean test test-js test-supabase test-core test-reminders test-bot test-http
+.PHONY: all build run clean test test-js test-supabase test-core test-reminders test-bot test-http test-backoff
 
 all: build
 
@@ -59,7 +59,7 @@ run: build
 	fi
 
 # Тесты (C-часть: нужен libcurl с GNU-именем -l:libcurl.so.4, т.е. Linux)
-test: test-reminders test-bot test-http
+test: test-backoff test-reminders test-bot test-http
 	bash tests/run.sh
 
 # Тесты JS-части Mini App (нужны node и jsdom: npm i --no-save jsdom)
@@ -76,6 +76,17 @@ test-supabase:
 		src/core/shift.c src/core/date_time.c \
 		src/domain/schedule.c src/domain/time_entry.c \
 		src/vendor/cJSON.c -o /tmp/test_supabase $(CURL_LIB) && /tmp/test_supabase
+
+# Надёжность фона: backoff Google, «ошибка != пусто» у напоминаний,
+# повтор отправки в Telegram, отметка суточного блока.
+# HTTP-слой и Telegram подменены заглушками внутри теста, поэтому
+# src/infra/http_client.c в сборку не входит, а задержка повтора
+# Telegram обнулена (TELEGRAM_RETRY_DELAY_S=0) — иначе тест спал бы 2 с.
+test-backoff:
+	$(CC_NATIVE) -O0 -g -Wall -Wextra $(INCLUDES) -DTELEGRAM_RETRY_DELAY_S=0 \
+		tests/test_backoff.c \
+		$$(find src -name '*.c' ! -name 'main.c' ! -name 'http_client.c') \
+		-o /tmp/test_backoff $(CURL_LIB) && /tmp/test_backoff
 
 # Юнит-тест разбора HTTP-запроса (таймаут сокета, Content-Length, тело)
 test-http:

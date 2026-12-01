@@ -54,6 +54,15 @@ int  sb_flush(const char *const *months, int nmonths, int *errors);
    sb_sync_log_purge. */
 void sb_log(const char *kind, const char *month, int rows, int ok, const char *error);
 
+/* Когда последний раз писали строку sync_log вида kind (например
+ * "daily_push"). Возвращает секунды с эпохи, 0 — такой отметки нет,
+ * -1 — БД/сеть недоступны.
+ * Нужна фоновому циклу, чтобы суточный блок (кэш коллег + полная выгрузка
+ * в Google + purge) выполнялся не на КАЖДОМ старте процесса (на Render /tmp
+ * пуст, локальные метки не выживают), а не чаще, чем раз в сутки.
+ * Запрос — одна строка, ~200 Б. */
+long long sb_sync_log_last(const char *kind);
+
 /* Убирает строки sync_log старше before (UTC, секунды с эпохи).
    Журнал нужен только для диагностики свежих циклов, поэтому старые
    записи (пульс каждые ~10 минут) копятся без пользы.
@@ -122,7 +131,10 @@ int sb_reminder_add_kind(long long chat_id, const char *kind, long long remind_a
                          const char *text);
 
 /* Забирает созревшие (remind_at <= now, sent=false) напоминания.
-   Возвращает число записей (0 — нет или ошибка). */
+   Возвращает число записей, 0 — созревших нет (пустой ответ БД),
+   -1 — ошибка (сеть, HTTP не 2xx, нечитаемый JSON). «Пусто» и «ошибка»
+   различаются намеренно: после ошибки опрос повторяется на следующем тике
+   без пятиминутной паузы (см. app/reminder_service.c). */
 int sb_reminder_due(long long now, SbReminder *out, int max);
 
 /* Моменты уже запланированных напоминаний чата с remind_at >= from

@@ -1,5 +1,6 @@
 #include "app/background.h"
 
+#include "app/backoff.h"
 #include "app/month_cache.h"
 #include "app/reminder_service.h"
 #include "app/schedule_service.h"
@@ -54,6 +55,8 @@ void background_run(AppContext *app) {
     if (!app) return;
     MonthSchedule months[SCHEDULE_MAX_MONTHS];
     time_t last_google = 0;   /* когда последний раз читали листы Google */
+    int google_fail = 0;      /* подряд идущие неудачные обходы Google */
+    time_t google_wait = GOOGLE_SYNC_TTL;  /* текущий интервал обхода, с */
 
     /* Расписания «дорогих» дел. Тик остаётся раз в минуту (нужен, чтобы
      * вовремя поймать окно Google и срок напоминания), но каждый тик больше
@@ -71,11 +74,14 @@ void background_run(AppContext *app) {
         /* График из Google читаем не каждый тик, а раз в GOOGLE_SYNC_TTL
          * (час) и только в рабочее окно: ночью (21:00–07:00) листы
          * никто не правит — опрос выключен, трафик и квота не тратятся.
-         * Между чтениями живём на кэше. */
+         * Между чтениями живём на кэше.
+         * Исключение — сбой обхода (429/5xx/квота/сеть): тогда интервал
+         * не час, а backoff_minutes() — 5, 10, 20, 40, 60 минут
+         * (см. app/backoff.h). Успешный обход возвращает час. */
         int google_hours = clock_in_hour_window(app->tracking.tz_offset,
                                                 GOOGLE_SYNC_HOUR_FROM,
                                                 GOOGLE_SYNC_HOUR_TO);
-        if (google_hours && time(NULL) - last_google >= GOOGLE_SYNC_TTL) {
+        if (google_hours && time(NULL) - last_google >= (time_t)google_wait) {
             last_google = time(NULL);
             sb_begin_cycle();   /* updated_at текущего цикла — ДО сбора строк */
 
@@ -84,6 +90,21 @@ void background_run(AppContext *app) {
             if (idx) { fclose(idx); fprintf(stderr, "[cabinet] index saved\n"); }
             month_cache_save(months, c);
             fprintf(stderr, "[updater] months from google: %d\n", c);
+
+            /* Пустой результат — это сбой (429/5xx/квота/сеть/ключ), а не
+               «в графике ничего нет». Вместо часа простоя повторяем через
+               5, 10, 20, 40 минут (дальше кап 60), успех сбрасывает счётчик.
+               Сбой Google не отменяет остальную работу цикла: кэш в /tmp,
+               structure месяцев из БД, tracking и напоминания — ниже. */
+            if (c <= 0) {
+                if (google_fail < 1000) google_fail++;
+                int wait_min = backoff_minutes(google_fail);
+                google_wait = (time_t)wait_min * 60;
+                fprintf(stderr, "[google] backoff %d мин\n", wait_min);
+            } else {
+                if (google_fail) google_fail = 0;
+                google_wait = GOOGLE_SYNC_TTL;
+            }
 
             /* «Форма» месяцев (ширина строки + счётчик) — в БД: без неё
                календарь не построить, когда /tmp пуст, а Google молчит. */
@@ -151,27 +172,49 @@ void background_run(AppContext *app) {
 
             static time_t last_daily = 0;
             if (time(NULL) - last_daily >= DAY_SYNC_TTL) {
-                last_daily = time(NULL);
+                /* Суточный блок дорогой (~120 КБ в Google + кэш коллег +
+                   purge), а last_daily живёт только в памяти процесса: на
+                   Render контейнер поднимается с пустым /tmp, и раньше блок
+                   выполнялся на КАЖДОМ старте. Спрашиваем отметку в БД
+                   (одна строка, ~200 Б) и пропускаем блок, если он уже был
+                   меньше суток назад. */
+                long long mark = sb_sync_log_last("daily_push");
+                time_t now = time(NULL);
+                if (mark > 0 && now - (time_t)mark < DAY_SYNC_TTL) {
+                    last_daily = (time_t)mark;
+                    fprintf(stderr,
+                            "[sync] daily push skipped: уже был %ld мин назад\n",
+                            (long)((now - (time_t)mark) / 60));
+                } else {
+                    if (mark < 0)
+                        fprintf(stderr, "[sync] daily marker: БД недоступна, "
+                                        "выполняем блок\n");
+                    last_daily = now;
 
-                int col_n = 0;
-                for (int i2 = 0; i2 < c; i2++)
-                    if (schedule_refresh_colleagues_cache(months[i2].title) == 0) col_n++;
-                fprintf(stderr, "[updater] month colleagues cached: %d\n", col_n);
+                    int col_n = 0;
+                    for (int i2 = 0; i2 < c; i2++)
+                        if (schedule_refresh_colleagues_cache(months[i2].title) == 0) col_n++;
+                    fprintf(stderr, "[updater] month colleagues cached: %d\n", col_n);
 
-                const char *titles[SCHEDULE_MAX_MONTHS];
-                int nt = 0;
-                for (int i2 = 0; i2 < c && nt < SCHEDULE_MAX_MONTHS; i2++)
-                    titles[nt++] = months[i2].title;
-                int pushed = tracking_push_all(&app->tracking, titles, nt);
-                fprintf(stderr, "[sync] google push months: %d\n", pushed);
+                    const char *titles[SCHEDULE_MAX_MONTHS];
+                    int nt = 0;
+                    for (int i2 = 0; i2 < c && nt < SCHEDULE_MAX_MONTHS; i2++)
+                        titles[nt++] = months[i2].title;
+                    int pushed = tracking_push_all(&app->tracking, titles, nt);
+                    fprintf(stderr, "[sync] google push months: %d\n", pushed);
 
-                /* Журнал напоминаний: отправленные строки старше 3 дней
-                   больше не нужны — иначе таблица растёт без предела. */
-                sb_reminder_purge_sent(time(NULL) - 3 * 86400);
+                    /* Журнал напоминаний: отправленные строки старше 3 дней
+                       больше не нужны — иначе таблица растёт без предела. */
+                    sb_reminder_purge_sent(time(NULL) - 3 * 86400);
 
-                /* sync_log: теперь только ошибки, но они могут копиться
-                   месяцами — строки старше недели удаляем раз в сутки. */
-                sb_sync_log_purge(time(NULL) - 7 * 86400);
+                    /* sync_log: теперь только ошибки, но они могут копиться
+                       месяцами — строки старше недели удаляем раз в сутки. */
+                    sb_sync_log_purge(time(NULL) - 7 * 86400);
+
+                    /* Отметка для следующего старта процесса: без неё
+                       контейнер с пустым /tmp повторял весь блок. */
+                    sb_log("daily_push", "", pushed, 1, "");
+                }
             }
         }
 
