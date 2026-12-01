@@ -160,6 +160,7 @@ int sched_week_table(const char *title, int week,
             row_sep(&sb);
             cell(&sb, "—", SCHED_VIEW_KTO_W);
             row_close(&sb);
+            border(&sb);          /* разделитель между днями */
             continue;
         }
 
@@ -178,8 +179,8 @@ int sched_week_table(const char *title, int week,
             row_close(&sb);
             first_row = 0;
         }
+        border(&sb);              /* разделитель между днями */
     }
-    border(&sb);
     sbuf_append(&sb, "1:каб / 2:каб — смена, · — смены нет, * — сегодня");
 
     if (weeks_out) *weeks_out = weeks;

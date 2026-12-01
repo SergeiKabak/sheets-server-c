@@ -97,6 +97,33 @@ static int table_lines_ok(const char *text) {
     return 1;
 }
 
+/* Число линий-разделителей (строк, начинающихся с «+»). */
+static int border_count(const char *text) {
+    int n = 0;
+    const char *p = text;
+    while (p && *p) {
+        if (*p == '+') n++;
+        const char *nl = strchr(p, '\n');
+        if (!nl) break;
+        p = nl + 1;
+    }
+    return n;
+}
+
+/* Между днями есть разделитель: после каждой строки дня идёт «+---…». */
+static int separator_between_days(const char *text) {
+    const char *p = text;
+    int in_day = 0, sep_after_day = 0;
+    while (p && *p) {
+        const char *nl = strchr(p, '\n');
+        if (*p == '|' && p[1] == ' ' && p[9] != ' ' && p[9] != '\0') in_day = 1;  /* день в 1-й колонке */
+        else if (*p == '+' && in_day) { sep_after_day = 1; in_day = 0; }
+        if (!nl) break;
+        p = nl + 1;
+    }
+    return sep_after_day;
+}
+
 /* Строка таблицы с данными номер n (0 — шапка, 1 — первая строка данных). */
 static int data_line(const char *text, int n, char *out, size_t cap) {
     const char *p = text;
@@ -183,6 +210,8 @@ int main(void) {
     CHECK(table_lines_ok(out), "все строки таблицы одной ширины (33 глифа)");
     CHECK(utf8_valid(out), "результат — валидный UTF-8");
     CHECK(strstr(out, "1:каб / 2:каб") != NULL, "легенда «1:каб / 2:каб» под таблицей");
+    CHECK(border_count(out) == 6, "разделители: верх, шапка и 4 дня");
+    CHECK(separator_between_days(out), "между днями есть линия «+---…+»");
 
     /* Вторая смена в месяце есть — значит в день со сменой печатаются ОБЕ
        строки, даже если вечерней смены нет: «2:·», а не пропавшая строка. */
@@ -234,6 +263,7 @@ int main(void) {
     CHECK(cell_is(out, 1, 0, "пн 5") && cell_is(out, 1, 1, "1:12"), "5-е, смена 1");
     CHECK(cell_is(out, 2, 0, "") && cell_is(out, 2, 1, "2:8"), "5-е, смена 2 — день не дублируется");
     CHECK(table_lines_ok(out), "две смены не ломают ширину");
+    CHECK(border_count(out) == 9, "разделители: 7 дней + верх + шапка");
 
     /* ---------- обрезание длинного имени ---------- */
     char long_mate[] = "Оченьдлиннаяфамилия Имя";
