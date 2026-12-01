@@ -92,6 +92,33 @@ static size_t appendf(char *out, size_t cap, size_t off, const char *fmt, ...) {
     return off + (size_t)n;
 }
 
+int schedule_row_days(const char *row_json, char *shift_out, size_t shift_cap,
+                      char **cells, int max_cells) {
+    if (shift_out && shift_cap) shift_out[0] = '\0';
+    if (!row_json || !cells || max_cells <= 0) return -1;
+    cJSON *arr = cJSON_Parse(row_json);
+    if (!arr || !cJSON_IsArray(arr)) {
+        cJSON_Delete(arr);
+        return -1;
+    }
+    int size = cJSON_GetArraySize(arr);
+    if (shift_out && shift_cap) {
+        cJSON *js = cJSON_GetArrayItem(arr, 1);
+        if (cJSON_IsString(js) && js->valuestring)
+            snprintf(shift_out, shift_cap, "%s", js->valuestring);
+    }
+    int days = size - 3;                 /* имя, смена, счётчик */
+    if (days < 0) days = 0;
+    if (days > max_cells) days = max_cells;
+    for (int d = 1; d <= days; d++) {
+        cJSON *jc = cJSON_GetArrayItem(arr, d + 1);
+        const char *v = (cJSON_IsString(jc) && jc->valuestring) ? jc->valuestring : "";
+        cells[d - 1] = strdup(v);
+    }
+    cJSON_Delete(arr);
+    return days;
+}
+
 int schedule_month_arrays(const char *rows_json, const char *employee,
                           int sheet_days, const char *total,
                           char *s1, size_t s1cap, char *s2, size_t s2cap) {

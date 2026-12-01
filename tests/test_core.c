@@ -299,6 +299,48 @@ static void test_schedule_domain(void) {
           "stub: пустой заголовок отклонён");
 }
 
+/* Разбор строки листа [имя, смена, day1..dayD, счётчик] -> дни.
+ * Регрессия: на ровно 31 дне условие «n-3 < MAX ? n-3 : MAX» давало 0 дней,
+ * и в графике пропадала вся вторая смена (кабинеты терялись). */
+static void test_schedule_row_days(void) {
+    char json[2048];
+    size_t o = 0;
+    o += (size_t)snprintf(json + o, sizeof(json) - o, "[\"Иванова\",\"7:30-14:40\"");
+    for (int d = 1; d <= 31; d++)
+        o += (size_t)snprintf(json + o, sizeof(json) - o, ",\"%s\"", d == 1 ? "К1.1" : "");
+    snprintf(json + o, sizeof(json) - o, ",\"22\"]");
+
+    char *cells[31] = { 0 };
+    char shift[32];
+    int n = schedule_row_days(json, shift, sizeof(shift), cells, 31);
+    check(n == 31, "row_days: 31 день из 34 столбцов (а не 0)");
+    check(!strcmp(shift, "7:30-14:40"), "row_days: время смены из ячейки 1");
+    check(cells[0] && !strcmp(cells[0], "К1.1"), "row_days: кабинет первого дня");
+    check(cells[1] && !strcmp(cells[1], ""), "row_days: пустой день — пустая строка");
+    check(cells[30] != NULL, "row_days: последний день на месте");
+    for (int i = 0; i < 31; i++) free(cells[i]);
+
+    /* короткая строка: имя, смена и счётчик без дней */
+    memset(cells, 0, sizeof(cells));
+    check(schedule_row_days("[\"И\",\"8:00-14:00\",\"0\"]", shift, sizeof(shift),
+                            cells, 31) == 0, "row_days: строка без дней — 0 дней");
+    check(!strcmp(shift, "8:00-14:00"), "row_days: смена есть и без дней");
+
+    /* меньше максимума: дни считаются как есть, а не «max» */
+    memset(cells, 0, sizeof(cells));
+    n = schedule_row_days("[\"И\",\"8:00-14:00\",\"К1\",\"\",\"К2\",\"2\"]",
+                          shift, sizeof(shift), cells, 31);
+    check(n == 3, "row_days: 3 дня из 6 столбцов");
+    check(cells[0] && cells[2] && !strcmp(cells[2], "К2"), "row_days: третий день");
+    for (int i = 0; i < 31; i++) free(cells[i]);
+
+    /* мусор на входе — не падаем */
+    check(schedule_row_days("не json", shift, sizeof(shift), cells, 31) == -1,
+          "row_days: не-JSON — ошибка");
+    check(schedule_row_days(NULL, shift, sizeof(shift), cells, 31) == -1,
+          "row_days: NULL — ошибка");
+}
+
 int main(void) {
     test_json_text();
     test_url_codec();
@@ -309,6 +351,7 @@ int main(void) {
     test_timesheet();
     test_time_entry();
     test_schedule_domain();
+    test_schedule_row_days();
 
     printf(fails ? "\nFAILED: %d\n" : "\nALL TESTS PASSED\n", fails);
     return fails ? 1 : 0;

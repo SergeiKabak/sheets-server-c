@@ -33,31 +33,14 @@ static int month_index_by_tab(const MonthSchedule *m, int n, const char *tab,
     return -1;
 }
 
-/* s1/s2 — формат строки листа: [имя, смена, day1..dayD, счётчик]. */
-static int parse_row(const char *json, char **out, int max) {
-    if (!json || max <= 0) return 0;
-    cJSON *arr = cJSON_Parse(json);
-    if (!arr || !cJSON_IsArray(arr)) {
-        cJSON_Delete(arr);
-        return 0;
-    }
-    int n = 0;
-    cJSON *it = NULL;
-    cJSON_ArrayForEach(it, arr) {
-        if (n >= max) break;
-        const char *v = cJSON_IsString(it) ? it->valuestring : "";
-        out[n++] = strdup(v ? v : "");
-    }
-    cJSON_Delete(arr);
-    return n;
-}
-
 static void free_row(char **v, int n) {
     for (int i = 0; i < n; i++) free(v[i]);
 }
 
 /* Кабинеты и время смен: сначала БД (правки из дашборда видны сразу),
- * затем строки листа из /tmp-кэша. cells[d-1] — кабинет дня d. */
+ * затем строки листа из /tmp-кэша. cells[d-1] — кабинет дня d.
+ * Разбор строки — в domain/schedule_row_days: там же лежит правило
+ * «дней в строке = столбцов-3» (на нём уже один раз потеряли вторую смену). */
 static void load_schedule(const BotService *bot, const MonthSchedule *m,
                           char **cells1, char **cells2, int *ncells,
                           char *shift1, size_t cap1, char *shift2, size_t cap2) {
@@ -69,34 +52,29 @@ static void load_schedule(const BotService *bot, const MonthSchedule *m,
     if (m->shift1 && c1 > 0 && m->shift1[c1 - 1])
         snprintf(total, sizeof(total), "%s", m->shift1[c1 - 1]);
 
+    int days1 = -1, days2 = -1;
     char *s1 = malloc(GRAPH_ROW_CAP), *s2 = malloc(GRAPH_ROW_CAP);
-    char *row1[40] = { 0 }, *row2[40] = { 0 };
-    int n1 = 0, n2 = 0;
-    if (s1 && s2 && bot->cfg && bot->cfg->search_name && *bot->cfg->search_name) {
-        if (schedule_read_month_from_db(m->title, bot->cfg->search_name,
-                                        sheet_days, total,
-                                        s1, GRAPH_ROW_CAP, s2, GRAPH_ROW_CAP) == 0) {
-            n1 = parse_row(s1, row1, 40);
-            n2 = parse_row(s2, row2, 40);
-        }
+    if (s1 && s2 && bot->cfg && bot->cfg->search_name && *bot->cfg->search_name &&
+        schedule_read_month_from_db(m->title, bot->cfg->search_name, sheet_days,
+                                    total, s1, GRAPH_ROW_CAP, s2, GRAPH_ROW_CAP) == 0) {
+        days1 = schedule_row_days(s1, shift1, cap1, cells1, GRAPH_DAYS);
+        days2 = schedule_row_days(s2, shift2, cap2, cells2, GRAPH_DAYS);
     }
     free(s1);
     free(s2);
 
-    if (n1 >= 3) {                     /* имя, смена, дни... */
-        snprintf(shift1, cap1, "%s", row1[1] ? row1[1] : "");
-        snprintf(shift2, cap2, "%s", n2 >= 2 && row2[1] ? row2[1] : "");
-        int days = n1 - 3 < GRAPH_DAYS ? n1 - 3 : GRAPH_DAYS;
-        for (int d = 1; d <= days; d++) cells1[d - 1] = strdup(row1[d + 1] ? row1[d + 1] : "");
-        int days2 = n2 - 3 < GRAPH_DAYS && n2 > 3 ? n2 - 3 : 0;
-        for (int d = 1; d <= days2; d++) cells2[d - 1] = strdup(row2[d + 1] ? row2[d + 1] : "");
-        *ncells = days > days2 ? days : days2;
-        free_row(row1, n1);
-        free_row(row2, n2);
+    if (days1 > 0) {
+        *ncells = days1 > days2 ? days1 : days2;
+        if (*ncells < days1) *ncells = days1;
         return;
     }
-    free_row(row1, n1);
-    free_row(row2, n2);
+    /* Не получилось — освобождаем то, что успело выделиться. */
+    for (int d = 0; d < GRAPH_DAYS; d++) {
+        free(cells1[d]); cells1[d] = NULL;
+        free(cells2[d]); cells2[d] = NULL;
+    }
+    shift1[0] = '\0';
+    shift2[0] = '\0';
 
     /* БД недоступна — строки листа из файлового кэша. */
     snprintf(shift1, cap1, "%s", month_schedule_cell(m, 0, 1));
@@ -109,7 +87,6 @@ static void load_schedule(const BotService *bot, const MonthSchedule *m,
     }
     *ncells = dim;
 }
-
 
 /* Длина UTF-8 последовательности по ведущему байту. */
 static size_t utf8_len(unsigned char c) {

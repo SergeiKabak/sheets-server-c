@@ -47,6 +47,15 @@ const char *month_schedule_cell(const MonthSchedule *m, int row, int col);
 int   month_schedule_init_stub(MonthSchedule *m, const char *title, int cols,
                                const char *total);
 
+/* Разбирает строку листа [имя, смена, day1..dayD, счётчик] в кабинеты по дням.
+ * cells — массив на max_cells указателей (caller освобождает), shift_out —
+ * время смены из ячейки 1. Возвращает число дней (0..max_cells) либо -1.
+ * Нужна и API месяца, и графику в чате: дней в строке ровно «столбцов-3»,
+ * а не «столбцов-3, если меньше максимума» — на этом уже один раз потеряли
+ * всю вторую смену. */
+int schedule_row_days(const char *row_json, char *shift_out, size_t shift_cap,
+                      char **cells, int max_cells);
+
 /* ---------- строки месяца из БД ---------- */
 
 /* Строит JSON-массивы s1/s2 месяца Mini App из строк БД (PostgREST).
