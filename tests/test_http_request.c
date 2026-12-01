@@ -178,7 +178,7 @@ int main(void) {
         }
     }
 
-    /* ---------- 6. Тело больше буфера: не ждём и не переполняем ---------- */
+    /* ---------- 6. Тело больше буфера: не ждём и отвечаем 413 ---------- */
     {
         int srv = -1, cli = -1;
         if (pair_open(&srv, &cli) == 0) {
@@ -188,8 +188,8 @@ int main(void) {
             write(cli, "0123456789", 10);
             char small[256];
             long n = http_request_read(srv, small, sizeof(small));
-            CHECK(n > 0 && n < (long)sizeof(small),
-                  "тело больше буфера — читаем сколько влезло, без зависания");
+            CHECK(n == HTTP_REQ_TOO_LARGE,
+                  "тело больше буфера — код -2 (413), а не тихая обрезка");
             CHECK(strstr(small, "\r\n\r\n") != NULL, "заголовки в буфере целиком");
             pair_close(srv, cli);
         } else {
