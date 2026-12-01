@@ -154,15 +154,23 @@ void background_run(AppContext *app) {
         /* Тот же цикл обновляет и кэш отметок Time tracking, чтобы Mini App
            не ждал БД/Google при открытии месяца. Обновление — раз в
            TRK_REFRESH_TTL, а не на каждом тике: отметки месяца в БД меняются
-           только при записи, и такая запись сама инвалидирует кэш. */
+           только при записи, и такая запись сама инвалидирует кэш.
+           Предпрогреваем ТОЛЬКО текущий месяц: его открывают каждый день.
+           Остальные месяцы больше не читаются фоном по расписанию — их кэш
+           заполняется по запросу (/api/tracking/days, /api/month ->
+           tracking_days_json -> БД), т. е. трафик пропорционален реальному
+           интересу к месяцу, а не числу месяцев в графике. */
         if (c > 0 && time(NULL) - last_tracking >= TRK_REFRESH_TTL) {
             last_tracking = time(NULL);
-            const char *labels[SCHEDULE_MAX_MONTHS];
-            int lc = 0;
-            for (int i = 0; i < c && i < SCHEDULE_MAX_MONTHS; i++)
-                labels[lc++] = months[i].title;
-            int tn = tracking_cache_refresh(&app->tracking, labels, lc);
-            if (tn >= 0) fprintf(stderr, "[updater] tracking cache months: %d\n", tn);
+            char cur_tab[32];
+            clock_month_tab(app->tracking.tz_offset, cur_tab, sizeof(cur_tab));
+            if (cur_tab[0]) {
+                const char *labels[1] = { cur_tab };
+                int tn = tracking_cache_refresh(&app->tracking, labels, 1);
+                if (tn >= 0)
+                    fprintf(stderr, "[updater] tracking cache months: %d (%s)\n",
+                            tn, cur_tab);
+            }
         }
 
         /* Выгрузка БД -> Google (Google = архив для людей):

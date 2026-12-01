@@ -89,6 +89,14 @@ int sb_time_upsert(const char *month_tab, int day,
    или сетевая ошибка, иначе HTTP-код. */
 int sb_time_day_delete(const char *month_tab, int day);
 
+/* Отметки сразу нескольких месяцев ОДНИМ запросом (вместо N запросов):
+   GET /time_entries?month=in.(a,b,c)&select=month,day,t_in,t_out,hours,amount
+       &order=month,day
+   Возвращает тело ответа (JSON-массив строк; освобождает caller) или NULL;
+   *status — HTTP-код (0 при сетевой ошибке). NULL или не-2xx — ОШИБКА:
+   вызывающая сторона не должна считать месяцы пустыми (нужен фоллбэк). */
+char *sb_time_entries_months(const char *const *tabs, int n, int *status);
+
 /* Чтение одного дня для записи (fill/clock): GET ...&month=eq.X&day=eq.N.
    0 — день есть (строки скопированы; пустые означают незаполненный день),
    1 — дня нет, -1 — ошибка БД (вызывающая сторона уходит в фоллбэк). */
@@ -100,12 +108,34 @@ int sb_time_day_read(const char *month_tab, int day,
 
 /* Ставка за час на месяц (таблица month_rates).
    0 — ставка есть (в *rate), 1 — для месяца ставка не задана,
-   -1 — БД недоступна/ошибка. */
+   -1 — БД недоступна/ошибка.
+
+   Сначала читается /tmp-кэш ставки `/tmp/trk_rate_<tab>` (TTL 600 с,
+   константа SB_RATE_TTL): ставку меняют вручную и редко, а спрашивают её
+   и обновление кэша отметок, и каждый запрос дня/месяца. Запись ставки
+   кэш сбрасывает (sb_month_rate_set). Каталог кэша переопределяется
+   env-переменной TRK_RATE_DIR (изоляция тестов). */
 int sb_month_rate_get(const char *month_tab, double *rate);
 
 /* Сохраняет ставку месяца (upsert по month). Возвращает HTTP-код
    (2xx — успех), 0 — выключено/сетевая ошибка/неверные аргументы. */
 int sb_month_rate_set(const char *month_tab, const char *rate);
+
+/* Ставка одного месяца из bulk-выборки (sb_month_rates_all). */
+typedef struct {
+    char   month[32];
+    double rate;
+} SbMonthRate;
+
+/* ВСЕ явные ставки месяцев ОДНИМ запросом: GET /month_rates?select=month,rate.
+   months (может быть NULL) — месяцы, которые нужны вызывающему: их кэш
+   пополняется и записью «ставки нет», поэтому обновление кэша отметок не
+   делает ни одного отдельного запроса ставки; если кэш по всем запрошенным
+   месяцам ещё свеж — в БД не ходим вовсе.
+   out (не NULL) заполняется явными ставками (до max штук).
+   Возвращает число явных ставок (0 — ставок нет), -1 — БД недоступна/ошибка. */
+int sb_month_rates_all(const char *const *months, int nmonths,
+                       SbMonthRate *out, int max);
 
 /* Пересчёт суммы одного дня при смене ставки месяца:
    PATCH amount для строки (month, day). HTTP-код, 0 — ошибка. */

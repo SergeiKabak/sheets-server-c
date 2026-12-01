@@ -6,6 +6,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include "domain/schedule.h"
 #include "domain/time_entry.h"
@@ -37,6 +39,16 @@ int main(void) {
     setenv("SUPABASE_URL", "https://example-project.supabase.co/", 1);
     setenv("SUPABASE_SECRET_KEY", "test-secret-key", 1);
     unsetenv("SUPABASE_SYNC");
+
+    /* Кэш ставок месяца — изолированно от /tmp рабочей машины:
+       иначе тест зависел бы от того, что там лежит (TRK_RATE_DIR). */
+    {
+        char rate_dir[128];
+        snprintf(rate_dir, sizeof(rate_dir), "/tmp/test_supabase_rate.%ld",
+                 (long)getpid());
+        mkdir(rate_dir, 0700);
+        setenv("TRK_RATE_DIR", rate_dir, 1);
+    }
 
     sb_init();
     assert(sb_enabled());
@@ -201,6 +213,42 @@ int main(void) {
     assert(sb_time_amount_set("10.2026", 0, "100.00") == 0);
     assert(sb_time_amount_set("10.2026", 5, "abc") == 0);
     assert(sb_time_amount_set("10.2026", 5, "100.00") == 0);
+
+    /* Кэш ставки (/tmp/trk_rate_<tab>, TTL 600 с): свежий файл отдаётся
+       без обращения к БД — и для явной ставки, и для «ставки нет». */
+    {
+        const char *dir = getenv("TRK_RATE_DIR");
+        assert(dir && *dir);
+        char p[512];
+        snprintf(p, sizeof(p), "%s/trk_rate_05.2099", dir);
+        FILE *cf = fopen(p, "wb");
+        assert(cf);
+        fputs("123.450000", cf);
+        fclose(cf);
+        double cr = 0;
+        assert(sb_month_rate_get("05.2099", &cr) == 0);
+        assert(cr > 123.44 && cr < 123.46);
+
+        cf = fopen(p, "wb");
+        assert(cf);
+        fputs("0.000000", cf);
+        fclose(cf);
+        assert(sb_month_rate_get("05.2099", &cr) == 1);
+
+        /* устаревший кэш не отдаётся: без БД — ошибка, но не падение */
+        remove(p);
+        assert(sb_month_rate_get("05.2099", &cr) == -1);
+    }
+
+    /* Отметки нескольких месяцев — ОДНИМ запросом: без БД возвращается
+       NULL и нулевой код, т. е. «ошибка», а не «пусто» (вызывающая
+       сторона обязана уйти в фоллбэк, а не затереть кэш пустым). */
+    {
+        const char *tabs[2] = { "10.2026", "11.2026" };
+        int bst = 200;
+        assert(sb_time_entries_months(tabs, 2, &bst) == NULL && bst == 0);
+        assert(sb_time_entries_months(tabs, 0, &bst) == NULL && bst == 0);
+    }
 
     /* напоминания: удаление по видам и чистка журнала — без падения */
     assert(sb_reminder_cancel_kinds(NULL) == 0);

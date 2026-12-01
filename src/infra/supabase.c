@@ -35,6 +35,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 
 #define SB_MAX_BUCKETS 64        /* месяцев (листов) максимум */
@@ -603,6 +604,38 @@ int sb_time_day_delete(const char *month_tab, int day) {
     return sb_call("DELETE", path, NULL);
 }
 
+char *sb_time_entries_months(const char *const *tabs, int n, int *status) {
+    if (status) *status = 0;
+    if (!sb_on || !tabs || n <= 0) return NULL;
+
+    /* month=in.(a,b,c) — один запрос вместо N отдельных. order=month,day
+       даёт внутри месяца возрастание дня, как и прежний order=day на
+       одиночном запросе: при разборе ответа (time_entry_days_json) это
+       даёт побайтово тот же days. Объём безопасен: PK (month,day) — не
+       больше 31 строки на месяц, 24 месяца = 744 < max-rows (1000). */
+    char list[1024];
+    size_t pos = 0;
+    int k = 0;
+    list[0] = '\0';
+    for (int i = 0; i < n && pos + 24 < sizeof(list); i++) {
+        if (!tabs[i] || !*tabs[i]) continue;
+        char *e = url_encode(tabs[i]);
+        if (!e) return NULL;
+        int w = snprintf(list + pos, sizeof(list) - pos, "%s%s", k ? "," : "", e);
+        free(e);
+        if (w <= 0) return NULL;
+        pos += (size_t)w;
+        k++;
+    }
+    if (k == 0) return NULL;
+
+    char path[1400];
+    snprintf(path, sizeof(path),
+             "/time_entries?month=in.(%s)"
+             "&select=month,day,t_in,t_out,hours,amount&order=month,day", list);
+    return sb_get(path, status);
+}
+
 int sb_time_day_read(const char *month_tab, int day,
                      char *in, size_t incap,
                      char *out, size_t outcap,
@@ -652,9 +685,79 @@ int sb_time_day_read(const char *month_tab, int day,
 
 /* ================= Ставка месяца (month_rates) ================= */
 
+/* ---------- /tmp-кэш ставки месяца ----------
+ * Ставка меняется вручную и редко, а читается часто: обновление кэша
+ * отметок (раз в 10 минут на месяц), /api/tracking/rate, /api/month,
+ * запись дня. Без кэша это был отдельный GET /month_rates на каждый
+ * месяц на каждое обновление (~720 запросов в сутки впустую).
+ * Файл `/tmp/trk_rate_<tab>`: "<ставка>" или "0.000000" — «ставки нет»
+ * (отрицательный результат тоже кэшируется, иначе месяцы без ставки
+ * спрашивали бы БД снова и снова). TTL — SB_RATE_TTL. */
+#define SB_RATE_TTL 600
+
+static const char *sb_rate_dir(void) {
+    const char *d = getenv("TRK_RATE_DIR");   /* изоляция тестов */
+    return (d && *d) ? d : "/tmp";
+}
+
+/* Имя месяца вида "10.2026" — только цифры и точки (иначе — путь в /tmp). */
+static int sb_rate_path(const char *tab, char *out, size_t cap) {
+    if (!tab || !*tab || strlen(tab) > 16) return -1;
+    for (const unsigned char *p = (const unsigned char *)tab; *p; p++)
+        if (!isdigit(*p) && *p != '.') return -1;
+    snprintf(out, cap, "%s/trk_rate_%s", sb_rate_dir(), tab);
+    return 0;
+}
+
+/* 0 — в кэше явная ставка (в *rate), 1 — в кэше «ставки нет»,
+   -1 — кэша нет/он устарел/битый. */
+static int sb_rate_cache_read(const char *tab, double *rate) {
+    char path[320];
+    if (sb_rate_path(tab, path, sizeof(path)) != 0) return -1;
+    struct stat st;
+    if (stat(path, &st) != 0) return -1;
+    if (time(NULL) - st.st_mtime > SB_RATE_TTL) return -1;
+    if (st.st_size <= 0 || st.st_size >= 64) return -1;
+
+    char buf[64];
+    FILE *f = fopen(path, "rb");
+    if (!f) return -1;
+    size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    buf[n] = '\0';
+
+    double v = atof(buf);
+    if (v > 0) {
+        if (rate) *rate = v;
+        return 0;
+    }
+    return 1;
+}
+
+/* rate <= 0 — записываем «ставки нет». */
+static void sb_rate_cache_write(const char *tab, double rate) {
+    char path[320];
+    if (sb_rate_path(tab, path, sizeof(path)) != 0) return;
+    char buf[32];
+    int n = snprintf(buf, sizeof(buf), "%.6f", rate > 0 ? rate : 0.0);
+    if (n > 0 && (size_t)n < sizeof(buf))
+        file_write_atomic(path, buf, (size_t)n);
+}
+
+static void sb_rate_cache_clear(const char *tab) {
+    char path[320];
+    if (sb_rate_path(tab, path, sizeof(path)) == 0) file_remove(path);
+}
+
 int sb_month_rate_get(const char *month_tab, double *rate) {
     if (!sb_on || !month_tab || !*month_tab || !rate) return -1;
 
+    /* 1) кэш ставки: месяцы без явной ставки тоже кэшируются */
+    int cached = sb_rate_cache_read(month_tab, rate);
+    if (cached == 0) return 0;
+    if (cached == 1) return 1;
+
+    /* 2) БД */
     char *em = url_encode(month_tab);
     if (!em) return -1;
     char path[512];
@@ -668,7 +771,11 @@ int sb_month_rate_get(const char *month_tab, double *rate) {
     cJSON *arr = cJSON_Parse(body);
     free(body);
     if (!cJSON_IsArray(arr)) { cJSON_Delete(arr); return -1; }
-    if (cJSON_GetArraySize(arr) == 0) { cJSON_Delete(arr); return 1; }
+    if (cJSON_GetArraySize(arr) == 0) {
+        cJSON_Delete(arr);
+        sb_rate_cache_write(month_tab, 0);   /* «ставки нет» — тоже ответ */
+        return 1;
+    }
 
     cJSON *it = cJSON_GetArrayItem(arr, 0);
     cJSON *jr = cJSON_GetObjectItemCaseSensitive(it, "rate");
@@ -677,9 +784,78 @@ int sb_month_rate_get(const char *month_tab, double *rate) {
     else if (cJSON_IsString(jr) && jr->valuestring) v = num_parse(jr->valuestring);
     cJSON_Delete(arr);
 
+    /* Ошибку/пустое значение НЕ кэшируем: следующий вызов переспросит БД. */
     if (!(v > 0)) return -1;
+    sb_rate_cache_write(month_tab, v);
     *rate = v;
     return 0;
+}
+
+int sb_month_rates_all(const char *const *months, int nmonths,
+                       SbMonthRate *out, int max) {
+    if (!sb_on || !out || max <= 0) return -1;
+
+    /* Тёплый кэш: если по всем запрошенным месяцам ставка уже известна
+       и свежа, в БД не ходим — обновление кэша отметок обходится без
+       запроса ставок вообще. */
+    int stale = (nmonths <= 0);
+    int nout = 0, explicit_cnt = 0;
+    for (int i = 0; i < nmonths; i++) {
+        if (!months[i] || !*months[i]) continue;
+        double r = 0;
+        int c = sb_rate_cache_read(months[i], &r);
+        if (c < 0) { stale = 1; continue; }
+        if (c == 0) {
+            explicit_cnt++;
+            if (nout < max) {
+                snprintf(out[nout].month, sizeof(out[nout].month), "%s", months[i]);
+                out[nout].rate = r;
+                nout++;
+            }
+        }
+    }
+    if (!stale) return explicit_cnt;
+
+    /* ОДИН запрос на все ставки (было: запрос на каждый месяц). */
+    int st = 0;
+    char *body = sb_get("/month_rates?select=month,rate&order=month", &st);
+    if (!body || st < 200 || st > 299) { free(body); return -1; }
+    cJSON *arr = cJSON_Parse(body);
+    free(body);
+    if (!cJSON_IsArray(arr)) { cJSON_Delete(arr); return -1; }
+
+    int found = 0;
+    nout = 0;
+    cJSON *it = NULL;
+    cJSON_ArrayForEach(it, arr) {
+        cJSON *jm = cJSON_GetObjectItemCaseSensitive(it, "month");
+        cJSON *jr = cJSON_GetObjectItemCaseSensitive(it, "rate");
+        if (!cJSON_IsString(jm) || !jm->valuestring || !jm->valuestring[0]) continue;
+        double v = 0;
+        if (cJSON_IsNumber(jr)) v = jr->valuedouble;
+        else if (cJSON_IsString(jr) && jr->valuestring) v = num_parse(jr->valuestring);
+        if (!(v > 0)) continue;
+
+        /* кэш пополняем для ВСЕХ месяцев из ответа, даже если в out[]
+           они не поместились */
+        sb_rate_cache_write(jm->valuestring, v);
+        found++;
+        if (nout < max) {
+            snprintf(out[nout].month, sizeof(out[nout].month), "%s", jm->valuestring);
+            out[nout].rate = v;
+            nout++;
+        }
+    }
+    cJSON_Delete(arr);
+
+    /* Месяцы, которых в ответе нет, получают в кэш «ставки нет»: иначе
+       обновление кэша отметок сделало бы по запросу на каждый такой месяц. */
+    for (int i = 0; i < nmonths; i++) {
+        if (!months[i] || !*months[i]) continue;
+        if (sb_rate_cache_read(months[i], NULL) < 0)
+            sb_rate_cache_write(months[i], 0);
+    }
+    return found;
 }
 
 int sb_month_rate_set(const char *month_tab, const char *rate) {
@@ -698,6 +874,8 @@ int sb_month_rate_set(const char *month_tab, const char *rate) {
     free(body);
     if (st < 200 || st > 299)
         fprintf(stderr, "[supabase] month rate %s -> HTTP %d\n", month_tab, st);
+    else
+        sb_rate_cache_clear(month_tab);   /* кэш ставки устарел */
     return st;
 }
 
