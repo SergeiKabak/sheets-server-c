@@ -8,6 +8,7 @@
 #include "domain/schedule.h"
 #include "domain/schedule_view.h"
 #include "infra/clock.h"
+#include "infra/supabase.h"
 #include "infra/telegram_api.h"
 #include "vendor/cJSON.h"
 
@@ -15,8 +16,10 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define GRAPH_CELLS   32          /* дней в месяце + запас */
+#define GRAPH_DAYS    31          /* дней в месяце */
 #define GRAPH_ROW_CAP 16384       /* s1/s2: имя, смена, дни, счётчик */
+#define GRAPH_MATES   256         /* «с кем» на день: несколько ФИО */
+#define GRAPH_DB_FALLBACK 8       /* запросов в БД за один показ (холодный /tmp) */
 
 /* Индекс месяца в кэше по "MM.YYYY". */
 static int month_index_by_tab(const MonthSchedule *m, int n, const char *tab,
@@ -30,8 +33,7 @@ static int month_index_by_tab(const MonthSchedule *m, int n, const char *tab,
     return -1;
 }
 
-/* s1/s2 — формат строки листа: [имя, смена, day1..dayD, счётчик].
- * Поэтому кабинет дня d (1..D) лежит в cells[d]. */
+/* s1/s2 — формат строки листа: [имя, смена, day1..dayD, счётчик]. */
 static int parse_row(const char *json, char **out, int max) {
     if (!json || max <= 0) return 0;
     cJSON *arr = cJSON_Parse(json);
@@ -50,44 +52,156 @@ static int parse_row(const char *json, char **out, int max) {
     return n;
 }
 
-static void free_row(char **cells, int n) {
-    for (int i = 0; i < n; i++) free(cells[i]);
+static void free_row(char **v, int n) {
+    for (int i = 0; i < n; i++) free(v[i]);
 }
 
-/* Кабинеты по дням: сначала БД (первоисточник правок), затем файловый кэш. */
-static void load_cells(const BotService *bot, const MonthSchedule *m, int days,
-                       char **cells1, int *n1, char **cells2, int *n2) {
+/* Кабинеты и время смен: сначала БД (правки из дашборда видны сразу),
+ * затем строки листа из /tmp-кэша. cells[d-1] — кабинет дня d. */
+static void load_schedule(const BotService *bot, const MonthSchedule *m,
+                          char **cells1, char **cells2, int *ncells,
+                          char *shift1, size_t cap1, char *shift2, size_t cap2) {
     int c1 = m->shift1_len, c2 = m->shift2_len;
     int n = c1 > c2 ? c1 : c2;
-    int sheet_days = n > 3 ? n - 3 : days;
+    int sheet_days = n > 3 ? n - 3 : 0;
 
     char total[64] = "";
     if (m->shift1 && c1 > 0 && m->shift1[c1 - 1])
         snprintf(total, sizeof(total), "%s", m->shift1[c1 - 1]);
 
     char *s1 = malloc(GRAPH_ROW_CAP), *s2 = malloc(GRAPH_ROW_CAP);
+    char *row1[40] = { 0 }, *row2[40] = { 0 };
+    int n1 = 0, n2 = 0;
     if (s1 && s2 && bot->cfg && bot->cfg->search_name && *bot->cfg->search_name) {
         if (schedule_read_month_from_db(m->title, bot->cfg->search_name,
                                         sheet_days, total,
                                         s1, GRAPH_ROW_CAP, s2, GRAPH_ROW_CAP) == 0) {
-            *n1 = parse_row(s1, cells1, GRAPH_CELLS);
-            *n2 = parse_row(s2, cells2, GRAPH_CELLS);
+            n1 = parse_row(s1, row1, 40);
+            n2 = parse_row(s2, row2, 40);
         }
     }
     free(s1);
     free(s2);
-    if (*n1 > 0) return;
 
-    /* БД недоступна — показываем строки листа из /tmp-кэша. */
-    int dim = n > 3 ? n - 3 : days;
-    for (int s = 0; s < 2; s++) {
-        char **cells = s == 0 ? cells1 : cells2;
-        int cnt = 0;
-        for (int d = 1; d <= dim && d <= 31; d++)
-            cells[cnt++] = strdup(month_schedule_cell(m, s, d + 1));
-        if (s == 0) *n1 = cnt;
-        else *n2 = cnt;
+    if (n1 >= 3) {                     /* имя, смена, дни... */
+        snprintf(shift1, cap1, "%s", row1[1] ? row1[1] : "");
+        snprintf(shift2, cap2, "%s", n2 >= 2 && row2[1] ? row2[1] : "");
+        int days = n1 - 3 < GRAPH_DAYS ? n1 - 3 : GRAPH_DAYS;
+        for (int d = 1; d <= days; d++) cells1[d - 1] = strdup(row1[d + 1] ? row1[d + 1] : "");
+        int days2 = n2 - 3 < GRAPH_DAYS && n2 > 3 ? n2 - 3 : 0;
+        for (int d = 1; d <= days2; d++) cells2[d - 1] = strdup(row2[d + 1] ? row2[d + 1] : "");
+        *ncells = days > days2 ? days : days2;
+        free_row(row1, n1);
+        free_row(row2, n2);
+        return;
     }
+    free_row(row1, n1);
+    free_row(row2, n2);
+
+    /* БД недоступна — строки листа из файлового кэша. */
+    snprintf(shift1, cap1, "%s", month_schedule_cell(m, 0, 1));
+    snprintf(shift2, cap2, "%s", month_schedule_cell(m, 1, 1));
+    int dim = n > 3 ? n - 3 : GRAPH_DAYS;
+    if (dim > GRAPH_DAYS) dim = GRAPH_DAYS;
+    for (int d = 1; d <= dim; d++) {
+        cells1[d - 1] = strdup(month_schedule_cell(m, 0, d + 1));
+        cells2[d - 1] = strdup(month_schedule_cell(m, 1, d + 1));
+    }
+    *ncells = dim;
+}
+
+
+/* Длина UTF-8 последовательности по ведущему байту. */
+static size_t utf8_len(unsigned char c) {
+    if (c >= 0xF0) return 4;
+    if (c >= 0xE0) return 3;
+    if (c >= 0xC0) return 2;
+    return 1;
+}
+
+/* «Есаулова Анна Петровна» -> «Есаулова А.»: в колонке 11 глифов, полные
+ * имена туда не влезают, а фамилия + инициал читаются. Больше инициалов не
+ * берём — «Есаулова А.П.» уже не влезает.
+ * Инициал — ЦЕЛЫЙ глиф: копировать один байт нельзя, «Пётр» превратился бы
+ * в битый UTF-8 (D0 9F -> D0 2E). */
+static void short_name(const char *full, char *out, size_t cap) {
+    if (!out || cap == 0) return;
+    out[0] = '\0';
+    if (!full) return;
+    size_t o = 0;
+    const char *p = full;
+    while (*p == ' ') p++;
+    while (*p && *p != ' ' && o + 1 < cap) out[o++] = *p++;
+    int inits = 0;
+    while (*p && inits < 1) {
+        while (*p == ' ') p++;
+        if (!*p) break;
+        size_t len = utf8_len((unsigned char)*p);
+        if (o + 1 + len + 1 + 1 > cap) break;   /* пробел + глиф + точка + '\0' */
+        out[o++] = ' ';
+        memcpy(out + o, p, len);
+        o += len;
+        out[o++] = '.';
+        inits++;
+        while (*p && *p != ' ') p++;
+    }
+    out[o] = '\0';
+}
+
+/* Имена напарников из JSON [{"name":..,"shift":..}] (себя выкидываем).
+ * В колонке 11 глифов: один — «Фамилия И.», несколько — «Фамилия И. +N»,
+ * полный список показывается строкой «Сегодня» под таблицей. */
+static void mates_join(const char *json, const char *self, char *out, size_t cap) {
+    out[0] = '\0';
+    if (!json || !*json) return;
+    cJSON *arr = cJSON_Parse(json);
+    if (!arr || !cJSON_IsArray(arr)) {
+        cJSON_Delete(arr);
+        return;
+    }
+    char first[64] = "";
+    int total = 0;
+    cJSON *it = NULL;
+    cJSON_ArrayForEach(it, arr) {
+        cJSON *jn = cJSON_GetObjectItemCaseSensitive(it, "name");
+        const char *name = (cJSON_IsString(jn) && jn->valuestring) ? jn->valuestring : "";
+        if (!*name) continue;
+        if (self && *self && strcmp(name, self) == 0) continue;
+        total++;
+        if (!first[0]) short_name(name, first, sizeof(first));
+    }
+    if (total == 1) {
+        snprintf(out, cap, "%s", first);
+    } else if (total > 1) {
+        snprintf(out, cap, "%s +%d", first, total - 1);
+    }
+    cJSON_Delete(arr);
+}
+
+/* Кто ещё в этом кабинете в этот день: индекс кабинетов (файл, без сети),
+ * а если файла нет — БД, но не больше GRAPH_DB_FALLBACK запросов на показ. */
+static void mates_for(const char *month, int day, const char *cabinet,
+                      const char *shift, const char *self,
+                      int sb_on, int *db_budget, char *out, size_t cap) {
+    out[0] = '\0';
+    if (!cabinet || !*cabinet) return;
+
+    char json[2048];
+    int rc = schedule_colleagues_from_index(month, day, cabinet, shift, json, sizeof(json));
+    if (rc >= 0) {
+        if (rc != 2) {                     /* файл индекса есть — сеть не нужна */
+            mates_join(json, self, out, cap);
+            return;
+        }
+    } else {
+        json[0] = '\0';
+    }
+
+    if (!sb_on || !db_budget || *db_budget <= 0) return;
+    (*db_budget)--;
+    if (schedule_read_colleagues_from_db(month, day, cabinet, shift, self,
+                                         json, sizeof(json)) >= 0)
+        mates_join(json, self, out, cap);
 }
 
 /* Клавиатура: недели, отметки и Mini App. tab — "MM.YYYY". */
@@ -177,18 +291,91 @@ int graph_show(BotService *bot, long long chat_id, const char *tab,
     if (date_parse(date, &dd, &dm, &dy) == 0 && dm == mon && dy == myear)
         today = dd;
 
-    char *cells1[GRAPH_CELLS] = { 0 }, *cells2[GRAPH_CELLS] = { 0 };
-    int n1 = 0, n2 = 0;
-    load_cells(bot, &months[idx], days, cells1, &n1, cells2, &n2);
+    const char *self = bot->cfg->search_name;
+    char *cells1[GRAPH_DAYS] = { 0 }, *cells2[GRAPH_DAYS] = { 0 };
+    char shift1[64] = "", shift2[64] = "";
+    int ncells = 0;
+    load_schedule(bot, &months[idx], cells1, cells2, &ncells, shift1, sizeof(shift1),
+                  shift2, sizeof(shift2));
 
-    char grid[2048], html[6144];
-    int rc = sched_week_text(months[idx].title, week, cells1, n1, cells2, n2,
-                             days, wd1, today, grid, sizeof(grid),
-                             &weeks, NULL, NULL);
-    free_row(cells1, n1);
-    free_row(cells2, n2);
+    /* «С кем» на каждый день недели: индекс (файл) или БД как фоллбэк. */
+    int first = week * 7 - (wd1 - 1) + 1;
+    int last = first + 6;
+    if (first < 1) first = 1;
+    if (last > days) last = days;
 
-    if (rc != 0 || sched_html_escape(grid, html, sizeof(html)) < 0) {
+    char mates1_store[GRAPH_DAYS][GRAPH_MATES] = {{ 0 }};
+    char mates2_store[GRAPH_DAYS][GRAPH_MATES] = {{ 0 }};
+    const char *mates1[GRAPH_DAYS] = { 0 }, *mates2[GRAPH_DAYS] = { 0 };
+    int db_budget = GRAPH_DB_FALLBACK;
+    for (int d = first; d <= last; d++) {
+        if (d > ncells) break;
+        mates_for(months[idx].title, d, cells1[d - 1], shift1, self, sb_enabled(),
+                  &db_budget, mates1_store[d - 1], GRAPH_MATES);
+        mates_for(months[idx].title, d, cells2[d - 1], shift2, self, sb_enabled(),
+                  &db_budget, mates2_store[d - 1], GRAPH_MATES);
+        mates1[d - 1] = mates1_store[d - 1];
+        mates2[d - 1] = mates2_store[d - 1];
+    }
+
+    SchedShiftRow rows[2];
+    memset(rows, 0, sizeof(rows));
+    rows[0].shift = shift1;
+    rows[0].cells = cells1;
+    rows[0].ncells = ncells;
+    rows[0].mates = mates1;
+    rows[0].nmates = ncells;
+    if (shift2[0]) {
+        rows[1].shift = shift2;
+        rows[1].cells = cells2;
+        rows[1].ncells = ncells;
+        rows[1].mates = mates2;
+        rows[1].nmates = ncells;
+    }
+
+    char grid[4096], html[12288];
+    int rc = sched_week_table(months[idx].title, week, rows, days, wd1, today,
+                              grid, sizeof(grid), &weeks);
+    if (rc == 0) {
+        /* Под таблицей — сегодняшний день целиком: в колонке «С кем» имена
+           обрезаны, а здесь видно всех. */
+        StrBuf full;
+        sbuf_init(&full);
+        sbuf_append(&full, grid);
+        if (today >= first && today <= last) {
+            const char *c1 = (today - 1 < ncells) ? cells1[today - 1] : "";
+            const char *c2 = (today - 1 < ncells) ? cells2[today - 1] : "";
+            const char *m1 = (today - 1 < ncells) ? mates1[today - 1] : "";
+            const char *m2 = (today - 1 < ncells) ? mates2[today - 1] : "";
+            int has1 = c1 && *c1, has2 = c2 && *c2;
+            if (!has1 && !has2) {
+                sbuf_appendf(&full, "\nСегодня %d-го смены нет.", today);
+            } else {
+                sbuf_appendf(&full, "\nСегодня %d-го:", today);
+                if (has1) {
+                    sbuf_appendf(&full, " 1 смена%s%s, каб %s",
+                                 shift1[0] ? " " : "", shift1, c1);
+                    if (m1 && *m1) sbuf_appendf(&full, " — %s", m1);
+                    if (has2) sbuf_append(&full, ";");
+                }
+                if (has2) {
+                    sbuf_appendf(&full, "%s2 смена%s%s, каб %s",
+                                 has1 ? " " : " ", shift2[0] ? " " : "", shift2, c2);
+                    if (m2 && *m2) sbuf_appendf(&full, " — %s", m2);
+                }
+            }
+        }
+        char *text_all = sbuf_take(&full);
+        if (!text_all) rc = -1;
+        else {
+            if (sched_html_escape(text_all, html, sizeof(html)) < 0) rc = -1;
+            free(text_all);
+        }
+    }
+    free_row(cells1, GRAPH_DAYS);
+    free_row(cells2, GRAPH_DAYS);
+
+    if (rc != 0) {
         month_schedules_free(months, count);
         telegram_send_text(token, chat_id, "Не удалось собрать график.");
         return -1;

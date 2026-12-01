@@ -104,7 +104,10 @@ int month_cache_load(MonthSchedule *months, int max) {
 }
 
 const char *cabinet_index_path(void) {
-    return CABINET_INDEX_FILE;
+    /* Переопределяется в тестах: иначе прогон читал бы реальный индекс
+       живого сервера и «с кем работаем» зависело бы от машины. */
+    const char *p = getenv("CABINET_INDEX_PATH");
+    return (p && *p) ? p : CABINET_INDEX_FILE;
 }
 
 /* ---------- кэш готового ответа месяца ---------- */

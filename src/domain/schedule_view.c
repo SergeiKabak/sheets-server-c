@@ -57,28 +57,50 @@ static size_t cut_glyphs(const char *s, int max_glyphs, char *out, size_t cap) {
     return o;
 }
 
-/* Колонка ровно width глифов: значение обрезается и добивается пробелами. */
-static void column(StrBuf *sb, const char *value, int width, int left) {
-    char tmp[64];
+/* Значение в колонку ровно width глифов: длинное обрезается с «…». */
+static void cell(StrBuf *sb, const char *value, int width) {
+    char tmp[128];
     cut_glyphs(value ? value : "", width, tmp, sizeof(tmp));
+    if (glyphs(value ? value : "") > width) {
+        /* оставляем место под многоточие */
+        cut_glyphs(value, width - 1, tmp, sizeof(tmp));
+        size_t n = strlen(tmp);
+        if (n + 3 < sizeof(tmp)) memcpy(tmp + n, "…", 3);   /* «…» = 3 байта */
+        tmp[n + 3] = '\0';
+    }
     int pad = width - glyphs(tmp);
     if (pad < 0) pad = 0;
-    if (left) {
-        sbuf_append(sb, tmp);
-        for (int i = 0; i < pad; i++) sbuf_append(sb, " ");
-    } else {
-        for (int i = 0; i < pad; i++) sbuf_append(sb, " ");
-        sbuf_append(sb, tmp);
-    }
+    sbuf_append(sb, tmp);
+    for (int i = 0; i < pad; i++) sbuf_append(sb, " ");
 }
 
-int sched_week_text(const char *title, int week,
-                    char *const *cells1, int n1,
-                    char *const *cells2, int n2,
-                    int days, int weekday_of_first, int today,
-                    char *out, size_t cap,
-                    int *weeks_out, int *first_day_out, int *last_day_out) {
-    if (!out || cap < 64) return -1;
+static void border(StrBuf *sb) {
+    sbuf_append(sb, "+");
+    for (int i = 0; i < SCHED_VIEW_DAY_W + 2; i++) sbuf_append(sb, "-");
+    sbuf_append(sb, "+");
+    for (int i = 0; i < SCHED_VIEW_CAB_W + 2; i++) sbuf_append(sb, "-");
+    sbuf_append(sb, "+");
+    for (int i = 0; i < SCHED_VIEW_KTO_W + 2; i++) sbuf_append(sb, "-");
+    sbuf_append(&*sb, "+\n");
+}
+
+static void row_open(StrBuf *sb) { sbuf_append(sb, "| "); }
+static void row_sep(StrBuf *sb) { sbuf_append(sb, " | "); }
+static void row_close(StrBuf *sb) { sbuf_append(sb, " |\n"); }
+
+/* «1:12» либо «·», если смены в этот день нет. */
+static void cab_cell(StrBuf *sb, int shift_no, const char *cabinet) {
+    char buf[64];
+    if (cabinet && *cabinet) snprintf(buf, sizeof(buf), "%d:%s", shift_no, cabinet);
+    else snprintf(buf, sizeof(buf), "·");
+    cell(sb, buf, SCHED_VIEW_CAB_W);
+}
+
+int sched_week_table(const char *title, int week,
+                     const SchedShiftRow rows[2],
+                     int days, int weekday_of_first, int today,
+                     char *out, size_t cap, int *weeks_out) {
+    if (!out || cap < 128) return -1;
     out[0] = '\0';
     if (days < 1 || days > SCHED_VIEW_MAX_DAYS) return -1;
     if (weekday_of_first < 1 || weekday_of_first > 7) return -1;
@@ -88,57 +110,70 @@ int sched_week_text(const char *title, int week,
 
     int first = week * 7 - (weekday_of_first - 1) + 1;   /* день в 1-й колонке */
     int last = first + 6;
+    if (first < 1) first = 1;
+    if (last > days) last = days;
 
     StrBuf sb;
     sbuf_init(&sb);
 
     sbuf_appendf(&sb, "%s · неделя %d из %d\n", (title && *title) ? title : "Месяц",
                  week + 1, weeks);
+    border(&sb);
 
-    /* строка дней недели: у колонок вне месяца имени нет — иначе первая
-       неделя выглядит так, будто месяц начинается с понедельника */
-    column(&sb, "", SCHED_VIEW_LABEL, 1);
-    for (int i = 0; i < 7; i++) {
-        int day = first + i;
-        int in_month = (day >= 1 && day <= days);
-        column(&sb, in_month ? WEEKDAY[i] : "", SCHED_VIEW_CELL, 0);
-    }
-    sbuf_append(&sb, "\n");
+    /* шапка */
+    row_open(&sb);
+    cell(&sb, "День", SCHED_VIEW_DAY_W);
+    row_sep(&sb);
+    cell(&sb, "Каб", SCHED_VIEW_CAB_W);
+    row_sep(&sb);
+    cell(&sb, "С кем", SCHED_VIEW_KTO_W);
+    row_close(&sb);
+    border(&sb);
 
-    /* строка чисел месяца; сегодняшний день помечен «*» */
-    column(&sb, "", SCHED_VIEW_LABEL, 1);
-    for (int i = 0; i < 7; i++) {
-        int day = first + i;
-        if (day < 1 || day > days) {
-            column(&sb, "", SCHED_VIEW_CELL, 0);
-        } else {
-            char num[16];
-            snprintf(num, sizeof(num), (day == today) ? "%d*" : "%d", day);
-            column(&sb, num, SCHED_VIEW_CELL, 0);
+    for (int day = first; day <= last; day++) {
+        int day_wd = (weekday_of_first + day - 1) % 7;   /* 0 = понедельник */
+        char day_name[24];
+        snprintf(day_name, sizeof(day_name), "%s %d%s", WEEKDAY[day_wd], day,
+                 (day == today) ? "*" : "");
+
+        int has[2] = { 0, 0 };
+        for (int s = 0; s < 2; s++) {
+            const SchedShiftRow *r = &rows[s];
+            const char *cab = (r->cells && day - 1 < r->ncells) ? r->cells[day - 1] : "";
+            const char *mate = (r->mates && day - 1 < r->nmates) ? r->mates[day - 1] : "";
+            has[s] = (cab && *cab) || (mate && *mate);
+        }
+
+        if (!has[0] && !has[1]) {          /* выходной */
+            row_open(&sb);
+            cell(&sb, day_name, SCHED_VIEW_DAY_W);
+            row_sep(&sb);
+            cab_cell(&sb, 1, "");
+            row_sep(&sb);
+            cell(&sb, "—", SCHED_VIEW_KTO_W);
+            row_close(&sb);
+            continue;
+        }
+        int first_row = 1;
+        for (int s = 0; s < 2; s++) {
+            const SchedShiftRow *r = &rows[s];
+            const char *cab = (r->cells && day - 1 < r->ncells) ? r->cells[day - 1] : "";
+            const char *mate = (r->mates && day - 1 < r->nmates) ? r->mates[day - 1] : "";
+            if (!has[s]) continue;
+            row_open(&sb);
+            cell(&sb, first_row ? day_name : "", SCHED_VIEW_DAY_W);
+            row_sep(&sb);
+            cab_cell(&sb, s + 1, cab);
+            row_sep(&sb);
+            cell(&sb, (mate && *mate) ? mate : "—", SCHED_VIEW_KTO_W);
+            row_close(&sb);
+            first_row = 0;
         }
     }
-    sbuf_append(&sb, "\n");
-
-    /* две смены: пустая ячейка месяца — пробелы, день без смены — «·» */
-    for (int s = 0; s < 2; s++) {
-        char *const *cells = s == 0 ? cells1 : cells2;
-        int n = s == 0 ? n1 : n2;
-        column(&sb, s == 0 ? "1 смена" : "2 смена", SCHED_VIEW_LABEL, 1);
-        for (int i = 0; i < 7; i++) {
-            int day = first + i;
-            if (day < 1 || day > days) {
-                column(&sb, "", SCHED_VIEW_CELL, 0);
-                continue;
-            }
-            const char *v = (cells && day - 1 < n && cells[day - 1]) ? cells[day - 1] : "";
-            column(&sb, (*v) ? v : "·", SCHED_VIEW_CELL, 0);
-        }
-        if (s == 0) sbuf_append(&sb, "\n");
-    }
+    border(&sb);
+    sbuf_append(&sb, "1:каб / 2:каб — смена; * — сегодня");
 
     if (weeks_out) *weeks_out = weeks;
-    if (first_day_out) *first_day_out = first < 1 ? 1 : first;
-    if (last_day_out) *last_day_out = last > days ? days : last;
 
     char *text = sbuf_take(&sb);
     if (!text) return -1;

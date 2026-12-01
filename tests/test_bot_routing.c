@@ -140,6 +140,21 @@ static int has(const char *s, const char *sub) {
     return strstr(s, sub) != NULL;
 }
 
+/* Валидность UTF-8: «Иванова» не должна превращаться в битые байты. */
+static int utf8_valid(const char *s) {
+    const unsigned char *p = (const unsigned char *)s;
+    while (*p) {
+        int len = 1;
+        if (*p >= 0xF0) len = 4;
+        else if (*p >= 0xE0) len = 3;
+        else if (*p >= 0xC0) len = 2;
+        for (int i = 1; i < len; i++)
+            if ((p[i] & 0xC0) != 0x80) return 0;
+        p += len;
+    }
+    return 1;
+}
+
 int main(void) {
     AppConfig cfg;
     config_load(&cfg);
@@ -176,6 +191,19 @@ int main(void) {
        сервера на этой же машине. */
     setenv("MONTHS_PATH", "/tmp/test_bot_months.dat", 1);
     unlink("/tmp/test_bot_months.dat");
+    /* Индекс кабинетов тоже изолируем: свой файл, иначе «с кем работаем»
+       зависело бы от /tmp/cabinet_index.txt этой машины.
+       Формат строки: месяц \t день \t кабинет \t имя \t смена. */
+    setenv("CABINET_INDEX_PATH", "/tmp/test_bot_index.txt", 1);
+    {
+        FILE *f = fopen("/tmp/test_bot_index.txt", "w");
+        ok(f != NULL, "тестовый индекс кабинетов создан");
+        if (f) {
+            fprintf(f, "Октябрь 2026\t1\t12\tИванова Анна Петровна\t8:00-14:00\n");
+            fprintf(f, "Октябрь 2026\t3\t8\tСидоров Пётр Иванович\t8:00-14:00\n");
+            fclose(f);
+        }
+    }
 
     {
         enum { DAYS = 31, COLS = DAYS + 3 };
@@ -208,6 +236,12 @@ int main(void) {
            "/график отвечает моноширинной сеткой");
         ok(has(last_html, "Октябрь 2026") && has(last_html, "неделя 1 из 5"),
            "в сетке месяц и номер недели");
+        ok(has(last_html, "| День") && has(last_html, "| Каб") &&
+           has(last_html, "| С кем"), "таблица с рамкой: День / Каб / С кем");
+        ok(has(last_html, "1:12"), "кабинет и номер смены в ячейке");
+        ok(has(last_html, "Иванова А."), "напарник сокращён до фамилии и инициала");
+        ok(has(last_html, "Сидоров П."), "напарник дня 3 — из индекса, с инициалом");
+        ok(utf8_valid(last_html), "в таблице нет битого UTF-8 (инициалы — целым глифом)");
         ok(has(last_markup, "gr:10.2026:0"),
            "кнопки навигации кодируют месяц и неделю");
         ok(has(last_markup, "trk_in") && has(last_markup, "trk_out"),
@@ -245,7 +279,9 @@ int main(void) {
         month_schedule_free(&m);
     }
     unlink("/tmp/test_bot_months.dat");
+    unlink("/tmp/test_bot_index.txt");
     unsetenv("MONTHS_PATH");
+    unsetenv("CABINET_INDEX_PATH");
 
     /* ---------- роутер: /webhook и /diag* ---------- */
     AppContext app;
