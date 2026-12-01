@@ -1,6 +1,7 @@
 #include "app/bot_service.h"
 
 #include "app/bot_keyboards.h"
+#include "app/graph_service.h"
 #include "app/month_cache.h"
 #include "app/reminder_service.h"
 #include "vendor/cJSON.h"
@@ -36,9 +37,10 @@
 
 static const char HELP_MSG[] =
     "Привет! Я бот-график смен.\n\n"
-    "График — кнопка меню чата\n"
+    "График — /график (прямо в чате, по неделям)\n"
     "Отметить время — кнопки внизу\n"
-    "Напомнить — смена завтра или каждый день по графику";
+    "Напомнить — смена завтра или каждый день по графику\n"
+    "Полный календарь — кнопка меню чата (Mini App)";
 
 void bot_service_init(BotService *bot, const AppConfig *cfg,
                        TrackingService *tracking) {
@@ -336,6 +338,11 @@ void bot_process_update(BotService *bot, const char *body) {
                        strstr(text, "Отметить") || strstr(text, "время")) {
                 send_track_inline(bot, cid);
                 send_track_menu(bot, cid);
+            } else if (strstr(low, "/график") || strstr(low, "/graph") ||
+                       strstr(low, "/schedule") || strcmp(low, "график") == 0) {
+                /* График прямо в чате: сетка на неделю + кнопки навигации.
+                   Reply-клавиатуру не пересылаем — она уже на экране. */
+                graph_show(bot, cid, NULL, 0, 0);
             } else {
                 send_text(bot, cid, HELP_MSG);
                 send_track_menu(bot, cid);
@@ -356,6 +363,9 @@ void bot_process_update(BotService *bot, const char *body) {
         long long cid = cJSON_IsNumber(cq_chat_id) ? (long long)cq_chat_id->valuedouble : 0;
         cJSON *data_item = cJSON_GetObjectItemCaseSensitive(cq, "data");
         const char *data = cJSON_IsString(data_item) ? data_item->valuestring : NULL;
+        /* id сообщения с кнопками: график редактирует его, а не шлёт новое */
+        cJSON *cq_mid = cq_chat ? cJSON_GetObjectItemCaseSensitive(cq_chat, "message_id") : NULL;
+        long long message_id = cJSON_IsNumber(cq_mid) ? (long long)cq_mid->valuedouble : 0;
 
         MonthSchedule months[SCHEDULE_MAX_MONTHS];
         memset(months, 0, sizeof(months));
@@ -377,6 +387,13 @@ void bot_process_update(BotService *bot, const char *body) {
             if (strcmp(data, "trk_out") == 0) {
                 bot_track(bot, cid, "out");
                 if (cqid) telegram_answer_callback(bot->cfg->bot_token, cqid, "Записано");
+                month_schedules_free(months, count);
+                cJSON_Delete(root);
+                return;
+            }
+            /* График: навигация по неделям (gr:<MM.YYYY>:<week>) */
+            if (strncmp(data, "gr:", 3) == 0) {
+                graph_callback(bot, cid, cqid, data + 3, message_id);
                 month_schedules_free(months, count);
                 cJSON_Delete(root);
                 return;

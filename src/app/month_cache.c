@@ -12,6 +12,13 @@
 
 /* ---------- месяцы-листы (/tmp/months.dat) ---------- */
 
+/* Путь кэша месяцев. MONTHS_PATH переопределяет его в тестах, чтобы
+ * прогон не затирал кэш живого сервера на той же машине. */
+static const char *months_path(void) {
+    const char *p = getenv("MONTHS_PATH");
+    return (p && *p) ? p : MONTHS_FILE;
+}
+
 /* Формат: [int count] затем для каждого месяца
  *          [string title] [row1: int len + строки] [row2: int len + строки] */
 static void write_string(FILE *fp, const char *s) {
@@ -57,7 +64,7 @@ static int read_row(FILE *fp, char ***out) {
 }
 
 int month_cache_save(const MonthSchedule *months, int count) {
-    FILE *fp = fopen(MONTHS_FILE, "wb");
+    FILE *fp = fopen(months_path(), "wb");
     if (!fp) return -1;
     fwrite(&count, sizeof(int), 1, fp);
     for (int i = 0; i < count; i++) {
@@ -70,7 +77,7 @@ int month_cache_save(const MonthSchedule *months, int count) {
 }
 
 int month_cache_load(MonthSchedule *months, int max) {
-    FILE *fp = fopen(MONTHS_FILE, "rb");
+    FILE *fp = fopen(months_path(), "rb");
     if (!fp) return 0;
     int count;
     if (fread(&count, sizeof(int), 1, fp) != 1) { fclose(fp); return 0; }

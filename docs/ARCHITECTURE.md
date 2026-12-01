@@ -82,6 +82,8 @@ src/
 | `web/diag` | `/diag`, `/diag/cabinet`, `/diag/supabase` (доступ — по `DIAG_TOKEN`, см. `server/auth`) |
 | `server/http_server` | сокет, приём запроса, fork на соединение |
 | `server/http_request` | разбор запроса: таймауты сокета (10 с), Content-Length, тело |
+| `app/graph_service` | график смен в чате: месяц/неделя из callback_data, `<pre>`-сетка, кнопки |
+| `domain/schedule_view` | чистая раскладка недели: день недели, колонки, UTF-8-выравнивание |
 | `server/auth` | проверка секретов: `X-Telegram-Bot-Api-Secret-Token` у `/webhook`, `DIAG_TOKEN` у `/diag*`; сравнение за постоянное время |
 | `server/router` | таблица маршрутов |
 

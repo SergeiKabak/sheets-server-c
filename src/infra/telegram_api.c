@@ -72,6 +72,56 @@ int telegram_send_text_markup(const char *bot_token, long long chat_id,
     return tg_post_form(url, post);
 }
 
+/* Общая отправка текста с parse_mode=HTML (sendMessage / editMessageText).
+ * Буфер формы — динамический: urlencode кириллицы раздувает текст втрое,
+ * а фиксированных 8 КБ на график месяца может не хватить. */
+static int tg_send_html(const char *bot_token, long long chat_id,
+                        long long message_id, const char *html,
+                        const char *markup_json) {
+    if (!bot_token || !*bot_token || !html) return 0;
+    char url[512];
+    snprintf(url, sizeof(url), "https://api.telegram.org/bot%s/%s", bot_token,
+             message_id > 0 ? "editMessageText" : "sendMessage");
+
+    char *enc_text = url_encode(html);
+    if (!enc_text) return 0;
+    char *enc_markup = (markup_json && *markup_json) ? url_encode(markup_json) : NULL;
+
+    size_t cap = strlen(enc_text) + (enc_markup ? strlen(enc_markup) : 0) + 256;
+    char *post = malloc(cap);
+    if (!post) {
+        free(enc_text);
+        free(enc_markup);
+        return 0;
+    }
+    int n = (message_id > 0)
+        ? snprintf(post, cap, "chat_id=%lld&message_id=%lld&parse_mode=HTML&text=%s",
+                   chat_id, message_id, enc_text)
+        : snprintf(post, cap, "chat_id=%lld&parse_mode=HTML&text=%s",
+                   chat_id, enc_text);
+    if (n > 0 && (size_t)n < cap && enc_markup) {
+        snprintf(post + n, cap - (size_t)n, "&reply_markup=%s", enc_markup);
+    }
+    free(enc_text);
+    free(enc_markup);
+
+    int st = tg_post_form(url, post);
+    free(post);
+    return st;
+}
+
+int telegram_send_html_markup(const char *bot_token, long long chat_id,
+                              const char *html, const char *markup_json) {
+    return tg_send_html(bot_token, chat_id, 0, html, markup_json);
+}
+
+int telegram_edit_html_markup(const char *bot_token, long long chat_id,
+                              long long message_id, const char *html,
+                              const char *markup_json) {
+    if (message_id <= 0) return 0;
+    return tg_send_html(bot_token, chat_id, message_id, html, markup_json);
+}
+
 void telegram_answer_callback(const char *bot_token, const char *cq_id,
                                const char *text) {
     if (!bot_token || !*bot_token) return;

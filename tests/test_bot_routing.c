@@ -12,9 +12,11 @@
  * Запуск: make test-bot
  */
 #include "app/bot_service.h"
+#include "app/month_cache.h"
 #include "app/config.h"
 #include "app/context.h"
 #include "app/tracking_service.h"
+#include "domain/schedule.h"
 #include "server/router.h"
 
 #include <stdio.h>
@@ -27,7 +29,10 @@ static int fails = 0;
 
 static char last_text[1024];
 static char last_markup[1024];
+static char last_html[4096];
 static int  sent_count = 0;
+static int  edit_count = 0;
+static long long last_edit_id = 0;
 static int  saw_help = 0;
 
 static void ok(int cond, const char *msg) {
@@ -60,6 +65,25 @@ int telegram_send_text_markup(const char *t, long long c, const char *text,
     snprintf(last_text, sizeof(last_text), "%s", text ? text : "");
     snprintf(last_markup, sizeof(last_markup), "%s", markup ? markup : "");
     if (text && strstr(text, "бот-график")) saw_help = 1;
+    return 200;
+}
+
+int telegram_send_html_markup(const char *t, long long c, const char *html,
+                              const char *markup) {
+    (void)t; (void)c;
+    sent_count++;
+    snprintf(last_html, sizeof(last_html), "%s", html ? html : "");
+    snprintf(last_markup, sizeof(last_markup), "%s", markup ? markup : "");
+    return 200;
+}
+
+int telegram_edit_html_markup(const char *t, long long c, long long message_id,
+                              const char *html, const char *markup) {
+    (void)t; (void)c;
+    edit_count++;
+    last_edit_id = message_id;
+    snprintf(last_html, sizeof(last_html), "%s", html ? html : "");
+    snprintf(last_markup, sizeof(last_markup), "%s", markup ? markup : "");
     return 200;
 }
 
@@ -146,6 +170,82 @@ int main(void) {
     ok(is_help(), "неизвестный текст — справка");
     ok(strstr(last_markup, "\"keyboard\"") != NULL,
        "справка идёт вместе с reply-клавиатурой");
+
+    /* ---------- график смен прямо в чате ---------- */
+    /* Кэш месяцев подменяем своим файлом: иначе тест затёр бы кэш живого
+       сервера на этой же машине. */
+    setenv("MONTHS_PATH", "/tmp/test_bot_months.dat", 1);
+    unlink("/tmp/test_bot_months.dat");
+
+    {
+        enum { DAYS = 31, COLS = DAYS + 3 };
+        MonthSchedule m;
+        memset(&m, 0, sizeof(m));
+        snprintf(m.title, sizeof(m.title), "Октябрь 2026");
+        m.shift1 = calloc(COLS, sizeof(char *));
+        m.shift2 = calloc(COLS, sizeof(char *));
+        m.shift1_len = COLS;
+        m.shift2_len = COLS;
+        m.shift1[0] = strdup("Сотрудник");
+        m.shift1[1] = strdup("8:00-14:00");
+        m.shift2[0] = strdup("");
+        m.shift2[1] = strdup("14:00-20:00");
+        m.shift1[1 + 1] = strdup("12");     /* 1-е число: кабинет 12 */
+        m.shift1[3 + 1] = strdup("8");      /* 3-е число: кабинет 8 */
+        m.shift2[2 + 1] = strdup("8");      /* 2-е число: вечерняя 8 */
+        m.shift1[COLS - 1] = strdup("2");   /* счётчик «Всего смен» */
+        m.shift2[COLS - 1] = strdup("");
+        for (int i = 0; i < COLS; i++) {
+            if (!m.shift1[i]) m.shift1[i] = strdup("");
+            if (!m.shift2[i]) m.shift2[i] = strdup("");
+        }
+        ok(month_cache_save(&m, 1) == 0, "кэш месяцев для теста записан");
+
+        cfg.miniapp_url = "https://example.com/app";
+
+        feed(&bot, "/график");
+        ok(has(last_html, "<pre>") && has(last_html, "</pre>"),
+           "/график отвечает моноширинной сеткой");
+        ok(has(last_html, "Октябрь 2026") && has(last_html, "неделя 1 из 5"),
+           "в сетке месяц и номер недели");
+        ok(has(last_markup, "gr:10.2026:0"),
+           "кнопки навигации кодируют месяц и неделю");
+        ok(has(last_markup, "trk_in") && has(last_markup, "trk_out"),
+           "в графике есть кнопки отметок");
+        ok(has(last_markup, "https://example.com/app"),
+           "в графике есть кнопка Mini App");
+
+        /* Нажатие «▶»: правим то же сообщение, а не шлём новое. */
+        edit_count = 0;
+        last_edit_id = 0;
+        last_html[0] = '\0';
+        last_markup[0] = '\0';
+        const char *cb =
+            "{\"update_id\":2,\"callback_query\":{\"id\":\"cq1\","
+            "\"data\":\"gr:10.2026:1\","
+            "\"message\":{\"message_id\":42,\"chat\":{\"id\":1,"
+            "\"type\":\"private\"}}}}";
+        bot_process_update(&bot, cb);
+        ok(edit_count == 1 && last_edit_id == 42,
+           "навигация по неделям редактирует сообщение");
+        ok(has(last_html, "неделя 2 из 5"), "показана следующая неделя");
+        ok(has(last_markup, "gr:10.2026:2"), "кнопки пересчитаны на новую неделю");
+
+        /* Неизвестный месяц в callback_data — не падаем и показываем что-то. */
+        edit_count = 0;
+        last_html[0] = '\0';
+        const char *cb2 =
+            "{\"update_id\":3,\"callback_query\":{\"id\":\"cq2\","
+            "\"data\":\"gr:01.1999:0\","
+            "\"message\":{\"message_id\":42,\"chat\":{\"id\":1}}}}";
+        bot_process_update(&bot, cb2);
+        ok(edit_count == 1 && has(last_html, "<pre>"),
+           "несуществующий месяц — показываем доступный, без падения");
+
+        month_schedule_free(&m);
+    }
+    unlink("/tmp/test_bot_months.dat");
+    unsetenv("MONTHS_PATH");
 
     /* ---------- роутер: /webhook и /diag* ---------- */
     AppContext app;

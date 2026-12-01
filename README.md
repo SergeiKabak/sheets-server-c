@@ -21,6 +21,12 @@ Sheets, считает рабочее время и заработок, знае
   за 15 минут до начала смены и в момент её конца, с призывом нажать
   «Пришла»/«Ушла». Хранится в Supabase, отправляется фоновым циклом.
   Настройка — [docs/REMINDERS.md](docs/REMINDERS.md).
+- **График в чате** — `/график` (или `/graph`): бот присылает таблицу на
+  неделю в моноширинном `<pre>` — дни, две смены и кабинеты, сегодняшний
+  день помечен `*`. Кнопки `◀`/`▶` листают недели (сообщение
+  редактируется, а не дублируется), `⏱ Пришла`/`⏱ Ушла` отмечают время,
+  `📅 Mini App` открывает полный календарь. Месяц и неделя закодированы в
+  `callback_data`, поэтому навигация не зависит от памяти процесса.
 - **Диагностика** — `/diag`, `/diag/cabinet`, `/diag/supabase`,
   `/diag/tracking`, `/health`, `/version`.
 
@@ -85,11 +91,12 @@ make test-supabase   # буфер Supabase и разборы domain-слоя (о
 make test-reminders  # планы напоминаний (чистая логика)
 make test-bot        # маршрутизация сообщений бота (Telegram подменён)
 make test-http       # разбор HTTP-запроса: таймаут сокета, Content-Length, тело
+make test-view       # текстовая сетка графика: недели, выравнивание, UTF-8
 make test-auth       # секреты запроса: подпись webhook, токен /diag, 413
 make test-backoff    # надёжность фона: backoff Google, «ошибка != пусто»,
                      # повтор Telegram, маркер суточного блока
 make test            # полный C-агрегат: test-supabase test-core test-auth
-                     # test-backoff test-reminders test-bot test-http
+                     # test-backoff test-reminders test-bot test-http test-view
                      # + bash tests/run.sh
 make test-js         # логика Mini App (нужен jsdom)
 ```

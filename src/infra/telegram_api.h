@@ -22,6 +22,17 @@ int telegram_send_text(const char *bot_token, long long chat_id, const char *tex
 int telegram_send_text_markup(const char *bot_token, long long chat_id,
                               const char *text, const char *markup_json);
 
+/* Текст с parse_mode=HTML и разметкой (например <pre> с графиком).
+ * Возвращает HTTP-код последней попытки (0 — сетевой сбой/нет токена). */
+int telegram_send_html_markup(const char *bot_token, long long chat_id,
+                              const char *html, const char *markup_json);
+
+/* То же, но редактирует уже отправленное сообщение (кнопки «◀ / ▶» не
+ * плодят сообщения). Замена не удалась — вызывающий шлёт новое сообщение. */
+int telegram_edit_html_markup(const char *bot_token, long long chat_id,
+                              long long message_id, const char *html,
+                              const char *markup_json);
+
 /* Подтверждает нажатие inline-кнопки (id — строка!). */
 void telegram_answer_callback(const char *bot_token, const char *cq_id,
                                const char *text);

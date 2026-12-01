@@ -29,7 +29,7 @@ TARGET_NATIVE = server_app
 SRC = $(shell find src -name '*.c' | sort)
 INCLUDES = -Isrc
 
-.PHONY: all build run clean test test-js test-supabase test-core test-reminders test-bot test-http test-auth test-backoff
+.PHONY: all build run clean test test-js test-supabase test-core test-reminders test-bot test-http test-view test-auth test-backoff
 
 all: build
 
@@ -59,7 +59,7 @@ run: build
 	fi
 
 # Тесты (C-часть: нужен libcurl с GNU-именем -l:libcurl.so.4, т.е. Linux)
-test: test-supabase test-core test-auth test-backoff test-reminders test-bot test-http
+test: test-supabase test-core test-auth test-backoff test-reminders test-bot test-http test-view
 	bash tests/run.sh
 
 # Тесты JS-части Mini App (нужны node и jsdom: npm i --no-save jsdom)
@@ -98,6 +98,12 @@ test-backoff:
 		src/core/url_codec.c src/core/shift.c src/core/date_time.c \
 		src/domain/schedule.c src/domain/time_entry.c \
 		src/vendor/cJSON.c -o /tmp/test_backoff $(CURL_LIB) && /tmp/test_backoff
+
+# Юнит-тест текстовой сетки графика для чата (недели, выравнивание, UTF-8)
+test-view:
+	$(CC_NATIVE) -O0 -g -Wall -Wextra $(INCLUDES) tests/test_schedule_view.c \
+		src/domain/schedule_view.c src/core/strbuf.c src/core/json_text.c \
+		src/vendor/cJSON.c -o /tmp/test_schedule_view && /tmp/test_schedule_view
 
 # Юнит-тест разбора HTTP-запроса (таймаут сокета, Content-Length, тело)
 test-http:
