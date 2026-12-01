@@ -86,9 +86,10 @@ long http_request_read(int fd, char *buf, size_t cap) {
         if (clen <= 0) break;              /* тела нет */
 
         size_t hlen = (size_t)(hdr_end + 4 - buf);
-        if (clen > (long)(cap - 1 - hlen)) {
-            /* тело больше буфера — не ждём его целиком */
-            return (long)total;
+        if (hlen >= cap - 1 || clen > (long)(cap - 1 - hlen)) {
+            /* тело не влезает в буфер — не ждём его целиком и НЕ обрезаем
+             * молча: обработчик ответит 413 */
+            return HTTP_REQ_TOO_LARGE;
         }
         if (total >= hlen + (size_t)clen) break;
     }

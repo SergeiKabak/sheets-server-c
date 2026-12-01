@@ -12,14 +12,33 @@
 #include <sys/socket.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
+
+static long ms_between(const struct timespec *a, const struct timespec *b) {
+    return (b->tv_sec - a->tv_sec) * 1000 + (b->tv_nsec - a->tv_nsec) / 1000000;
+}
 
 /* Обрабатывает одно соединение (выполняется в отдельном процессе). */
 static void handle_conn(AppContext *app, int client_fd) {
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+
     char buf[BUFFER_SIZE];
     /* Без таймаута молчащий клиент держал бы этот процесс бесконечно. */
     http_request_set_timeouts(client_fd, HTTP_REQ_TIMEOUT_SEC);
-    if (http_request_read(client_fd, buf, sizeof(buf)) < 0) return;
+
+    long got = http_request_read(client_fd, buf, sizeof(buf));
+    if (got == HTTP_REQ_TOO_LARGE) {
+        /* Тело не влезает в буфер: честно отвечаем 413 вместо тихой обрезки. */
+        long claimed = http_request_content_length(buf);
+        fprintf(stderr,
+                "[http] 413 Payload Too Large: заявлено %ld байт, лимит %d байт\n",
+                claimed, BUFFER_SIZE);
+        http_reply(client_fd, "413 Payload Too Large", "Payload Too Large");
+        return;
+    }
+    if (got < 0) return;
 
     char method[16] = { 0 }, path[512] = { 0 };
     sscanf(buf, "%15s %511s", method, path);
@@ -28,6 +47,15 @@ static void handle_conn(AppContext *app, int client_fd) {
 
     if (!router_dispatch(app, client_fd, method, path, body, buf))
         http_reply(client_fd, "404 Not Found", "Not Found");
+
+    /* Access-log: одна строка на запрос. Путь без query — в query бывают
+       токены и прочие секреты, им не место в логах. ms — от чтения запроса
+       до отправленного ответа. */
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    size_t plen = strcspn(path, "?");
+    fprintf(stderr, "[http] %s %.*s %ldms\n",
+            method[0] ? method : "-", (int)plen, path[0] ? path : "-",
+            ms_between(&t0, &t1));
 }
 
 int http_server_run(AppContext *app, int port) {

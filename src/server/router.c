@@ -2,6 +2,7 @@
 
 #include "core/json_text.h"
 #include "core/strbuf.h"
+#include "server/auth.h"
 #include "web/api_schedule.h"
 #include "web/api_tracking.h"
 #include "web/diag.h"
@@ -61,9 +62,56 @@ static void serve_version(AppContext *app, int fd) {
     free(json);
 }
 
+/* /diag, /diag/..., /diag?token=... — все диагностические endpoints. */
+static int path_is_diag(const char *path) {
+    if (strncmp(path, "/diag", 5) != 0) return 0;
+    return path[5] == '\0' || path[5] == '/' || path[5] == '?';
+}
+
+/* Подпись /webhook. Telegram присылает X-Telegram-Bot-Api-Secret-Token, если
+ * при setWebhook был передан secret_token. Без WEBHOOK_SECRET — как раньше. */
+static int webhook_allowed(const char *raw) {
+    const char *secret = getenv("WEBHOOK_SECRET");
+    if (secret && *secret) return auth_webhook_ok(raw, secret);
+
+    /* Форк на соединение: флаг сработает один раз за процесс-обработчик.
+       Предупреждение в stderr, а не в ответ: Telegram не должен видеть
+       подробности конфигурации. */
+    static int warned;
+    if (!warned) {
+        warned = 1;
+        fprintf(stderr,
+                "[security] WEBHOOK_SECRET не задан — подпись не проверяется\n");
+    }
+    return 1;
+}
+
+/* Путь без query: diag_handle сравнивает путь целиком (strcmp), а токен
+   приходит именно в query — иначе «/diag/supabase?token=…» давал бы 404. */
+static void path_without_query(const char *path, char *out, size_t cap) {
+    size_t n = strcspn(path, "?");
+    if (n >= cap) n = cap - 1;
+    memcpy(out, path, n);
+    out[n] = '\0';
+}
+
+/* Защита /diag*: если DIAG_TOKEN задан, нужен ?token= или X-Diag-Token. */
+static int diag_allowed(int fd, const char *path, const char *raw) {
+    const char *token = getenv("DIAG_TOKEN");
+    if (!token || !*token) return 1;
+    if (auth_diag_ok(path, raw, token)) return 1;
+    fprintf(stderr, "[security] /diag: неверный DIAG_TOKEN — 403\n");
+    http_reply(fd, "403 Forbidden", "Forbidden");
+    return 0;
+}
+
 int router_dispatch(AppContext *app, int fd, const char *method,
                     const char *path, const char *body, const char *raw) {
     if (!app || !path) return 0;
+
+    /* Диагностика закрыта целиком, включая /diag/tracking*: там есть
+       ?write=1, то есть это не только чтение. */
+    if (path_is_diag(path) && !diag_allowed(fd, path, raw)) return 1;
 
     if (strcmp(path, "/health") == 0) {
         http_reply(fd, "200 OK", "OK");
@@ -98,10 +146,17 @@ int router_dispatch(AppContext *app, int fd, const char *method,
         return 1;
     }
     if (strncmp(path, "/diag/", 6) == 0 || strcmp(path, "/diag") == 0) {
-        diag_handle(app, fd, path);
+        char clean[512];
+        path_without_query(path, clean, sizeof(clean));
+        diag_handle(app, fd, clean);
         return 1;
     }
     if (strcmp(path, "/webhook") == 0) {
+        if (!webhook_allowed(raw)) {
+            fprintf(stderr, "[security] /webhook: неверная подпись — 403\n");
+            http_reply(fd, "403 Forbidden", "Forbidden");
+            return 1;
+        }
         /* сразу отвечаем 200, чтобы Telegram не ретраил, потом обрабатываем */
         http_reply(fd, "200 OK", "OK");
         if (body && *body) bot_process_update(&app->bot, body);
