@@ -69,20 +69,12 @@ static int path_is_diag(const char *path) {
 }
 
 /* Подпись /webhook. Telegram присылает X-Telegram-Bot-Api-Secret-Token, если
- * при setWebhook был передан secret_token. Без WEBHOOK_SECRET — как раньше. */
+ * при setWebhook был передан secret_token. Без WEBHOOK_SECRET — как раньше;
+ * предупреждение об этом печатает http_server_run один раз при старте
+ * (здесь оно дублировалось бы на каждый запрос: форк на соединение). */
 static int webhook_allowed(const char *raw) {
     const char *secret = getenv("WEBHOOK_SECRET");
     if (secret && *secret) return auth_webhook_ok(raw, secret);
-
-    /* Форк на соединение: флаг сработает один раз за процесс-обработчик.
-       Предупреждение в stderr, а не в ответ: Telegram не должен видеть
-       подробности конфигурации. */
-    static int warned;
-    if (!warned) {
-        warned = 1;
-        fprintf(stderr,
-                "[security] WEBHOOK_SECRET не задан — подпись не проверяется\n");
-    }
     return 1;
 }
 
