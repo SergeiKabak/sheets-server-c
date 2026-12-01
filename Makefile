@@ -59,7 +59,7 @@ run: build
 	fi
 
 # Тесты (C-часть: нужен libcurl с GNU-именем -l:libcurl.so.4, т.е. Linux)
-test: test-auth test-backoff test-reminders test-bot test-http
+test: test-supabase test-core test-auth test-backoff test-reminders test-bot test-http
 	bash tests/run.sh
 
 # Тесты JS-части Mini App (нужны node и jsdom: npm i --no-save jsdom)

@@ -88,8 +88,9 @@ make test-http       # разбор HTTP-запроса: таймаут соке
 make test-auth       # секреты запроса: подпись webhook, токен /diag, 413
 make test-backoff    # надёжность фона: backoff Google, «ошибка != пусто»,
                      # повтор Telegram, маркер суточного блока
-make test            # полный C-агрегат: test-auth test-backoff test-reminders
-                     # test-bot test-http + bash tests/run.sh
+make test            # полный C-агрегат: test-supabase test-core test-auth
+                     # test-backoff test-reminders test-bot test-http
+                     # + bash tests/run.sh
 make test-js         # логика Mini App (нужен jsdom)
 ```
 
