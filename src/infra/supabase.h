@@ -47,11 +47,12 @@ void sb_row(const char *month, int day, const char *employee,
    неудачных HTTP-вызовов. */
 int  sb_flush(const char *const *months, int nmonths, int *errors);
 
-/* Строка журнала sync_log (fire-and-forget): ошибка синхронизации.
-   Вызывается только при сбоях — успешный обход виден по метке
-   /tmp/last_cycle (infra/heartbeat.h). Читает журнал только /diag/supabase;
-   ни бот, ни Mini App его не смотрят. Строки старше недели чистит
-   sb_sync_log_purge. */
+/* Строка журнала sync_log (fire-and-forget): ошибка синхронизации или
+   отметка суточного блока (kind="daily_push", ok=true). Успешный обход
+   виден по метке /tmp/last_cycle (infra/heartbeat.h); в обычные сутки в
+   журнал попадает только одна строка daily_push. Читает журнал только
+   /diag/supabase; ни бот, ни Mini App его не смотрят. Строки старше
+   недели чистит sb_sync_log_purge. */
 void sb_log(const char *kind, const char *month, int rows, int ok, const char *error);
 
 /* Когда последний раз писали строку sync_log вида kind (например
@@ -131,10 +132,11 @@ int sb_reminder_add_kind(long long chat_id, const char *kind, long long remind_a
                          const char *text);
 
 /* Забирает созревшие (remind_at <= now, sent=false) напоминания.
-   Возвращает число записей, 0 — созревших нет (пустой ответ БД),
-   -1 — ошибка (сеть, HTTP не 2xx, нечитаемый JSON). «Пусто» и «ошибка»
-   различаются намеренно: после ошибки опрос повторяется на следующем тике
-   без пятиминутной паузы (см. app/reminder_service.c). */
+   Возвращает число записей, 0 — созревших нет (пустой ответ БД или
+   синхронизация выключена), -1 — ошибка (сеть, HTTP не 2xx, нечитаемый
+   JSON) или неверные аргументы (out == NULL / max <= 0). «Пусто» и
+   «ошибка» различаются намеренно: после ошибки опрос повторяется на
+   следующем тике без пятиминутной паузы (см. app/reminder_service.c). */
 int sb_reminder_due(long long now, SbReminder *out, int max);
 
 /* Моменты уже запланированных напоминаний чата с remind_at >= from
@@ -208,8 +210,9 @@ int sb_month_meta_list(SbMonthMeta *out, int max);
 /* Диагностика для GET /diag/supabase (ручной мониторинг между этапами):
    точные счётчики schedule (всего/валидных/служебных), построчно по месяцам,
    time_entries, возраст последнего обхода (метка /tmp/last_cycle) и
-   последние ошибки из sync_log
-   (пульс). months/nmonths — месяцы из файлового кэша.
+   последние ошибки из sync_log (записи с ok=false; строка daily_push /
+   успешного обхода сюда не попадает). months/nmonths — месяцы из
+   файлового кэша.
    Возвращает 0, -1 если общий счёт не получен или sync выключен. */
 int sb_diag(const char *const *months, int nmonths, char *out, size_t cap);
 

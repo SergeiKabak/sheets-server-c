@@ -11,12 +11,14 @@ extern "C" {
 #endif
 
 /* Отправляет текст сообщения. Возвращает HTTP-код последней попытки
- * (2xx — доставлено; одна повторная попытка внутри, 0 — токен не задан). */
+ * (2xx — доставлено; одна повторная попытка внутри, только на временных
+ * сбоях — 0/429/5xx; 0 — токен не задан). */
 int telegram_send_text(const char *bot_token, long long chat_id, const char *text);
 
 /* Отправляет текст вместе с клавиатурой (markup_json — готовый JSON
  * разметки: reply_markup или inline_keyboard). Возвращает HTTP-код
- * последней попытки (2xx — доставлено; одна повторная попытка внутри). */
+ * последней попытки (2xx — доставлено; одна повторная попытка внутри —
+ * только на временных сбоях 0/429/5xx). */
 int telegram_send_text_markup(const char *bot_token, long long chat_id,
                               const char *text, const char *markup_json);
 

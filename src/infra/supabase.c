@@ -8,8 +8,9 @@
  *        DELETE /rest/v1/schedule?month=eq.X&updated_at=lt.<cutoff>
  *               — уборка строк, которых больше нет в Google
  *        DELETE /rest/v1/schedule?month=eq.X   — месяцы, пропавшие из Google
- *   4. sb_log(...)                — журнал sync_log: ТОЛЬКО ошибки HTTP
- *                                   (успешные обходы — метка /tmp/last_cycle)
+ *   4. sb_log(...)                — журнал sync_log: ошибки HTTP
+ *                                   (+ одна строка kind=daily_push в сутки,
+ *                                   успешные обходы — метка /tmp/last_cycle)
  *
  * Upsert и уборка идут только для месяцев, которые РЕАЛЬНО изменились
  * (отпечаток набора строк в /tmp/sb_month_hashes), и раз в сутки — полная
@@ -778,7 +779,10 @@ int sb_reminder_add(long long chat_id, long long remind_at, const char *text) {
 }
 
 int sb_reminder_due(long long now, SbReminder *out, int max) {
-    if (!sb_on || !out || max <= 0) return 0;
+    /* Неверные аргументы — это ошибка, а не «созревших нет»: иначе
+       вызывающая сторона молча включила бы пятиминутную паузу. */
+    if (!out || max <= 0) return -1;
+    if (!sb_on) return 0;
 
     char iso[32];
     sb_epoch_iso(now, iso, sizeof(iso));

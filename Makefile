@@ -85,8 +85,13 @@ test-supabase:
 test-backoff:
 	$(CC_NATIVE) -O0 -g -Wall -Wextra $(INCLUDES) -DTELEGRAM_RETRY_DELAY_S=0 \
 		tests/test_backoff.c \
-		$$(find src -name '*.c' ! -name 'main.c' ! -name 'http_client.c') \
-		-o /tmp/test_backoff $(CURL_LIB) && /tmp/test_backoff
+		src/app/backoff.c src/app/reminder_service.c src/domain/reminder.c \
+		src/infra/supabase.c src/infra/telegram_api.c \
+		src/infra/file_store.c src/infra/heartbeat.c \
+		src/core/json_text.c src/core/strbuf.c src/core/num.c \
+		src/core/url_codec.c src/core/shift.c src/core/date_time.c \
+		src/domain/schedule.c src/domain/time_entry.c \
+		src/vendor/cJSON.c -o /tmp/test_backoff $(CURL_LIB) && /tmp/test_backoff
 
 # Юнит-тест разбора HTTP-запроса (таймаут сокета, Content-Length, тело)
 test-http:

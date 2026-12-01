@@ -16,7 +16,7 @@
 #include <time.h>
 #include <unistd.h>
 
-/* Листы графика читаются раз в GOOGLE_SYNC_TTL (30 минут, см. app/config.h)
+/* Листы графика читаются раз в GOOGLE_SYNC_TTL (час, см. app/config.h)
  * и только в рабочее окно GOOGLE_SYNC_HOUR_FROM..TO (07:00–21:00 локально):
  * люди правят график редко и ночью, а каждый обход — это запрос метаданных
  * + запрос на каждый лист. Между обходами живём на /tmp/months.dat и таблице
@@ -88,7 +88,11 @@ void background_run(AppContext *app) {
             FILE *idx = fopen(cabinet_index_path(), "w");
             c = schedule_build_months(&app->cfg, months, SCHEDULE_MAX_MONTHS, idx);
             if (idx) { fclose(idx); fprintf(stderr, "[cabinet] index saved\n"); }
-            month_cache_save(months, c);
+            /* Только успешный обход обновляет /tmp/months.dat: иначе сбой
+               (c == 0) затирал бы хороший кэш пустым, и до следующего
+               удачного обхода жили бы на «заглушках» schedule_months_from_db
+               без имён/смен. */
+            if (c > 0) month_cache_save(months, c);
             fprintf(stderr, "[updater] months from google: %d\n", c);
 
             /* Пустой результат — это сбой (429/5xx/квота/сеть/ключ), а не
@@ -207,8 +211,8 @@ void background_run(AppContext *app) {
                        больше не нужны — иначе таблица растёт без предела. */
                     sb_reminder_purge_sent(time(NULL) - 3 * 86400);
 
-                    /* sync_log: теперь только ошибки, но они могут копиться
-                       месяцами — строки старше недели удаляем раз в сутки. */
+                    /* sync_log: ошибки + одна строка daily_push в сутки;
+                       и то и другое старше недели удаляем раз в сутки. */
                     sb_sync_log_purge(time(NULL) - 7 * 86400);
 
                     /* Отметка для следующего старта процесса: без неё

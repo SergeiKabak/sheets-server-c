@@ -6,9 +6,9 @@
  *   2) «ошибка != пусто» для напоминаний: sb_reminder_due() отдаёт -1 при
  *      сетевой/HTTP-ошибке (а не 0, как раньше), и reminders_flush() в этом
  *      случае НЕ включает пятиминутную паузу, а при пустом ответе — включает;
- *   3) напоминание не теряется при ошибке Telegram: sb_reminder_mark_sent
- *      вызывается только после 2xx, а telegram_send_text делает ровно одну
- *      повторную попытку;
+ *   3) напоминание не теряется при временном сбое Telegram (sent не
+ *      ставится, одна повторная попытка), а постоянный 4xx (403/400) —
+ *      снимается (sent), чтобы не заклинить батч «самых старых»;
  *   4) sb_sync_log_last() — чтение отметки суточного блока (~200 Б).
  *
  * HTTP-слой подменён заглушками прямо в этом файле (src/infra/http_client.c
@@ -51,6 +51,7 @@ static const char *get_body = "";   /* тело ответа на GET */
 static int   write_status = 204;    /* код для POST/PATCH/DELETE */
 static int   post_form_status = 200;/* код Bot API */
 static int   fail_form_times = 0;   /* сколько первых POST в Bot API «упадут» */
+static int   fail_form_status = 500;/* код, который вернёт «упавший» POST */
 
 static int   get_calls = 0;
 static int   write_calls = 0;
@@ -85,7 +86,7 @@ char *http_request_h(const char *method, const char *url, const char *ct,
 int http_post_form(const char *url, const char *post) {
     (void)url; (void)post;
     form_calls++;
-    if (fail_form_times > 0) { fail_form_times--; return 500; }
+    if (fail_form_times > 0) { fail_form_times--; return fail_form_status; }
     return post_form_status;
 }
 
@@ -174,6 +175,11 @@ static void test_due_contract(void) {
     ok(n == 1 && strcmp(list[0].kind, "once") == 0 &&
        strcmp(list[0].text, "Пора на смену") == 0,
        "due: kind и text разобраны");
+
+    ok(sb_reminder_due((long long)time(NULL), NULL, 4) == -1,
+       "due: out == NULL -> -1 (неверные аргументы — не «пусто»)");
+    ok(sb_reminder_due((long long)time(NULL), list, 0) == -1,
+       "due: max <= 0 -> -1 (неверные аргументы — не «пусто»)");
 }
 
 /* ---------- 3. sb_sync_log_last: отметка суточного блока ---------- */
@@ -255,11 +261,38 @@ static void test_flush(void) {
     write_calls = 0;
     form_calls = 0;
     fail_form_times = 2;
+    fail_form_status = 500;
     reminders_wake();
     ok(reminders_flush(&cfg, &trk) == 0, "flush: обе попытки 500 -> 0 отправленных");
     ok(form_calls == 2, "flush: две попытки и ни одной больше");
     ok(write_calls == 0, "flush: при сбое Telegram sent НЕ ставится (повторим позже)");
     fail_form_times = 0;
+
+    /* 429 — временная ошибка: повтор есть, sent при двух неудачах не ставится. */
+    write_calls = 0;
+    form_calls = 0;
+    fail_form_times = 2;
+    fail_form_status = 429;
+    reminders_wake();
+    ok(reminders_flush(&cfg, &trk) == 0, "flush: 429 дважды -> 0 отправленных");
+    ok(form_calls == 2, "flush: 429 -> одна повторная попытка (2 POST)");
+    ok(write_calls == 0, "flush: 429 -> sent не ставится (rate limit временный)");
+    fail_form_times = 0;
+    fail_form_status = 500;
+
+    /* 403 «bot was blocked by the user» — постоянная ошибка: повтора нет,
+       строка снимается (sent), иначе она навсегда займёт начало батча due. */
+    write_calls = 0;
+    form_calls = 0;
+    fail_form_times = 1;
+    fail_form_status = 403;
+    reminders_wake();
+    ok(reminders_flush(&cfg, &trk) == 0, "flush: 403 -> 0 отправленных");
+    ok(form_calls == 1, "flush: 403 -> без повтора (постоянная ошибка)");
+    ok(write_calls == 1 && strstr(last_write, "PATCH ") != NULL,
+       "flush: 403 -> sent ставится (строка снята, батч не заклинивает)");
+    fail_form_times = 0;
+    fail_form_status = 500;
 }
 
 int main(void) {

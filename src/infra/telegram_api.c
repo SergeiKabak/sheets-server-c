@@ -16,11 +16,24 @@
 #define TELEGRAM_RETRY_DELAY_S 2
 #endif
 
+/* Временный ли это сбой: сеть/таймаут (0), 429 (rate limit) и 5xx. Только их
+ * и повторяем. Остальные 4xx — постоянные: 403 «bot was blocked by the user»,
+ * 400 «chat not found», 401 на отозванный токен дадут тот же ответ и на второй
+ * попытке, а напоминание из-за них осталось бы в очереди навсегда. */
+static int tg_retryable(int st) {
+    return st == 0 || st == 429 || st >= 500;
+}
+
 /* POST формы в Bot API с одной повторной попыткой. Возвращает HTTP-код
  * последней попытки (0 — сетевая ошибка/не настроен токен). */
 static int tg_post_form(const char *url, const char *post) {
     int st = http_post_form(url, post);
     if (st >= 200 && st <= 299) return st;
+    if (!tg_retryable(st)) {
+        fprintf(stderr, "[telegram] POST -> HTTP %d (постоянная ошибка, "
+                        "повтор не поможет)\n", st);
+        return st;
+    }
 
     fprintf(stderr, "[telegram] POST -> HTTP %d, повтор через %d c\n",
             st, TELEGRAM_RETRY_DELAY_S);

@@ -21,8 +21,28 @@
  * паузу не включает: следующий тик опробует снова. */
 #define REMINDER_EMPTY_BACKOFF 300
 
+/* Как часто писать в лог о сбое БД на опросе (секунды). Без троттлинга при
+ * лежащем Supabase выходит 1440 строк в сутки (тик — раз в минуту).
+ * Первый сбой после успехов виден сразу, дальше — не чаще раза в 15 минут. */
+#define REMINDER_DB_ERR_LOG_S 900
+
 /* Когда следующему разу спрашивать БД (0 — можно сразу). */
 static time_t flush_next_check = 0;
+
+/* Когда в прошлый раз писали в лог о сбое БД (для троттлинга). */
+static time_t due_err_logged = 0;
+
+/* Постоянная ошибка Bot API: 4xx кроме 429 (403 «bot was blocked by the
+ * user», 400 «chat not found», 401 на отозванный токен). Повторять и
+ * оставлять sent=false бессмысленно: sb_reminder_due берёт самые старые
+ * неотправленные (sent=eq.false, order=remind_at.asc, limit=20), поэтому
+ * один заблокировавший бота чат забивает батч навсегда — напоминания встают
+ * у ВСЕХ чатов, по каждой такой строке каждый тик уходят два POST, а
+ * purge_sent (только sent=true) её никогда не удалит. Поэтому считаем такие
+ * напоминания снятыми: они попадут в журнал отправленных и будут вычишены. */
+static int tg_permanent(int st) {
+    return st >= 400 && st <= 499 && st != 429;
+}
 
 void reminders_wake(void) { flush_next_check = 0; }
 
@@ -201,11 +221,16 @@ int reminders_flush(const AppConfig *cfg, const TrackingService *svc) {
     if (n < 0) {
         /* Ошибка БД (сеть, 5xx, нечитаемый ответ) — это НЕ «ничего не
            созрело»: паузу не включаем, на следующем тике (60 с) запрос
-           повторится. Иначе один 502 у Supabase молчал бы 5 минут. */
-        fprintf(stderr, "[remind] due: ошибка БД, повтор на следующем тике\n");
+           повторится. Иначе один 502 у Supabase молчал бы 5 минут.
+           Лог — с троттлингом: при лежащей БД не 1440 строк в сутки. */
+        if (!due_err_logged || now - due_err_logged >= REMINDER_DB_ERR_LOG_S) {
+            fprintf(stderr, "[remind] due: ошибка БД, повтор на следующем тике\n");
+            due_err_logged = now;
+        }
         flush_next_check = 0;
         return 0;
     }
+    due_err_logged = 0;   /* опрос прошёл — следующий сбой скажем сразу */
     if (n == 0) {
         flush_next_check = now + REMINDER_EMPTY_BACKOFF;
         return 0;
@@ -239,11 +264,18 @@ int reminders_flush(const AppConfig *cfg, const TrackingService *svc) {
             int st = telegram_send_text_markup(cfg->bot_token, list[i].chat_id,
                                                list[i].text, TRACK_INLINE_JSON);
             if (st < 200 || st > 299) {
-                /* Не помечаем sent: напоминание останется в БД и уйдёт
-                   на следующем тике (Telegram уже дал одну повторную
-                   попытку внутри telegram_send_text_markup). */
+                /* Временный сбой (сеть/429/5xx): не помечаем sent — строка
+                   уйдёт на следующем тике (внутри telegram_send_text_markup
+                   уже была одна повторная попытка). Постоянный 4xx
+                   (403/400/401) — снимаем, иначе батч встанет навсегда. */
                 fprintf(stderr, "[remind] send id=%lld chat=%lld -> HTTP %d\n",
                         list[i].id, list[i].chat_id, st);
+                if (tg_permanent(st)) {
+                    fprintf(stderr,
+                            "[remind] снято id=%lld: постоянная ошибка HTTP %d\n",
+                            list[i].id, st);
+                    sb_reminder_mark_sent(list[i].id);
+                }
                 continue;
             }
             sb_reminder_mark_sent(list[i].id);
@@ -253,10 +285,18 @@ int reminders_flush(const AppConfig *cfg, const TrackingService *svc) {
 
         int st = telegram_send_text(cfg->bot_token, list[i].chat_id, list[i].text);
         if (st < 200 || st > 299) {
-            /* Не помечаем отправленным: иначе одно 502 от Bot API теряло бы
-               напоминание навсегда (раньше так и было). */
+            /* Временный сбой (сеть/429/5xx): не помечаем отправленным — строка
+               уйдёт на следующем тике (раньше одно 502 теряло напоминание
+               навсегда). Постоянный 4xx (403 «bot was blocked», 400 «chat not
+               found») — снимаем: повтор не поможет, а строка заняла бы место
+               в батче due до бесконечности. */
             fprintf(stderr, "[remind] send id=%lld chat=%lld -> HTTP %d\n",
                     list[i].id, list[i].chat_id, st);
+            if (tg_permanent(st)) {
+                fprintf(stderr, "[remind] снято id=%lld: постоянная ошибка HTTP %d\n",
+                        list[i].id, st);
+                sb_reminder_mark_sent(list[i].id);
+            }
             continue;
         }
         sb_reminder_mark_sent(list[i].id);
