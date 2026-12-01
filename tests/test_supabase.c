@@ -8,6 +8,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <utime.h>
 
 #include "domain/schedule.h"
 #include "domain/time_entry.h"
@@ -42,8 +43,8 @@ int main(void) {
 
     /* Кэш ставок месяца — изолированно от /tmp рабочей машины:
        иначе тест зависел бы от того, что там лежит (TRK_RATE_DIR). */
+    char rate_dir[128];
     {
-        char rate_dir[128];
         snprintf(rate_dir, sizeof(rate_dir), "/tmp/test_supabase_rate.%ld",
                  (long)getpid());
         mkdir(rate_dir, 0700);
@@ -235,9 +236,27 @@ int main(void) {
         fclose(cf);
         assert(sb_month_rate_get("05.2099", &cr) == 1);
 
-        /* устаревший кэш не отдаётся: без БД — ошибка, но не падение */
-        remove(p);
+        /* Устаревший кэш (mtime старше SB_RATE_TTL=600 с) НЕ отдаётся даже
+           с явной ставкой внутри: идём в БД, а без БД — ошибка, но не падение.
+           Без проверки TTL этот assert вернул бы 0 и cr = 123.45. */
+        cf = fopen(p, "wb");
+        assert(cf);
+        fputs("123.450000", cf);
+        fclose(cf);
+        struct utimbuf ut;
+        ut.actime = ut.modtime = time(NULL) - 1000;
+        assert(utime(p, &ut) == 0);
+        cr = 0;
         assert(sb_month_rate_get("05.2099", &cr) == -1);
+        assert(cr == 0);
+        remove(p);
+    }
+
+    /* Контракт sb_month_rates_all: months == NULL при nmonths > 0 —
+       не повод разыменовывать months[i] (без БД — ошибка, но не падение). */
+    {
+        SbMonthRate mr;
+        assert(sb_month_rates_all(NULL, 2, &mr, 1) == -1);
     }
 
     /* Отметки нескольких месяцев — ОДНИМ запросом: без БД возвращается
@@ -268,6 +287,15 @@ int main(void) {
 
     printf("OK   этап 2: разбор месяца и коллег\n");
     printf("OK   этап 3: формат time_entries (паритет с Google), ошибка записи без падения\n");
+
+    /* Временный каталог кэша ставок за собой убираем (в /tmp не мусорим). */
+    {
+        char p[256];
+        snprintf(p, sizeof(p), "%s/trk_rate_05.2099", rate_dir);
+        remove(p);
+        rmdir(rate_dir);
+    }
+
     printf("ALL TESTS PASSED\n");
     return 0;
 }

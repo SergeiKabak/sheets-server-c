@@ -20,6 +20,7 @@
 #include "domain/time_entry.h"
 #include "domain/timesheet.h"
 #include "infra/clock.h"
+#include "infra/file_store.h"
 #include "infra/http_client.h"
 #include "infra/supabase.h"
 
@@ -170,6 +171,20 @@ static int tracking_days_wrap(TrackingService *svc, const char *tab,
     free(em);
     free(el);
     return (n > 0 && (size_t)n < cap) ? 0 : -1;
+}
+
+/* Есть ли в общем (bulk) ответе хотя бы одна строка месяца tab.
+   Ответ PostgREST может быть урезан (max-rows), поэтому «месяца нет в
+   ответе» != «месяц пуст»: для отсутствующего месяца нужен отдельный
+   запрос, иначе валидный кэш затрётся пустым (см. tracking_cache_refresh). */
+static int rows_has_month(const cJSON *rows, const char *tab) {
+    const cJSON *it = NULL;
+    cJSON_ArrayForEach(it, (cJSON *)rows) {
+        const cJSON *jm = cJSON_GetObjectItemCaseSensitive(it, "month");
+        if (cJSON_IsString(jm) && jm->valuestring && strcmp(jm->valuestring, tab) == 0)
+            return 1;
+    }
+    return 0;
 }
 
 /* Массив строк ОДНОГО месяца из общего (bulk) ответа time_entries.
@@ -357,7 +372,16 @@ static int tracking_days_empty(TrackingService *svc, const char *month,
     return (n > 0 && (size_t)n < cap) ? 200 : 500;
 }
 
-int tracking_days_json(TrackingService *svc, const char *month, char *out, size_t cap) {
+/* Фоллбэк чтения Google из веб-запроса: после НЕУДАЧИ он не повторяется
+   TRK_GOOGLE_FAIL_TTL секунд (маркер /tmp/trk_gfb_<tab>). Троттлится
+   только ошибка: успешный ответ и так попадает в кэш месяца, а при
+   лежащих БД и Google каждый /api/month по непустому, но устаревшему
+   кэшу тянул бы Google синхронно на каждый запрос. */
+#define TRK_GOOGLE_FAIL_TTL 120
+
+int tracking_days_json_src(TrackingService *svc, const char *month, char *out,
+                           size_t cap, const char **source) {
+    if (source) *source = NULL;
     if (!out || cap < 128) return 500;
     out[0] = '\0';
 
@@ -370,21 +394,41 @@ int tracking_days_json(TrackingService *svc, const char *month, char *out, size_
     long t0 = clock_monotonic_ms();
     /* 1) свежий локальный кэш (обновляется из БД фоном и после записи) */
     if (trk_cache_read(tab, out, cap, TRK_CACHE_TTL) == 0) {
+        if (source) *source = "cache";
         fprintf(stderr, "[trk] days %s: cache %ldms\n", tab, clock_monotonic_ms() - t0);
         return 200;
     }
     /* 2) БД — первоисточник (правки дашборда видны сразу) */
     if (tracking_days_from_db(svc, month, out, cap) == 0) {
         trk_cache_write(tab, out);
+        if (source) *source = "db";
         fprintf(stderr, "[trk] days %s: db %ldms\n", tab, clock_monotonic_ms() - t0);
         return 200;
     }
-    /* 3) фоллбэк: Google Sheets */
+    /* 3) фоллбэк: Google Sheets — не чаще TRK_GOOGLE_FAIL_TTL после ошибки */
+    char marker[128];
+    snprintf(marker, sizeof(marker), "/tmp/trk_gfb_%s", tab);
+    if (file_is_fresh(marker, TRK_GOOGLE_FAIL_TTL) == 1) {
+        if (source) *source = "google-skip";
+        snprintf(out, cap, "{\"ok\":false,\"error\":\"нет данных\"}");
+        fprintf(stderr, "[trk] days %s: google пропущен (недавняя ошибка) %ldms\n",
+                tab, clock_monotonic_ms() - t0);
+        return 500;
+    }
     int code = tracking_days_build(svc, month, out, cap);
-    if (code == 200) trk_cache_write(tab, out);
+    if (code == 200) {
+        trk_cache_write(tab, out);
+    } else {
+        file_write_atomic(marker, "1", 1);   /* троттлим только ошибку */
+    }
+    if (source) *source = "google";
     fprintf(stderr, "[trk] days %s: google %ldms code=%d\n",
             tab, clock_monotonic_ms() - t0, code);
     return code;
+}
+
+int tracking_days_json(TrackingService *svc, const char *month, char *out, size_t cap) {
+    return tracking_days_json_src(svc, month, out, cap, NULL);
 }
 
 int tracking_days_cached_json(TrackingService *svc, const char *month,
@@ -425,8 +469,8 @@ int tracking_cache_refresh(TrackingService *svc, const char *const *months, int 
                                               GOOGLE_SYNC_HOUR_TO);
     int lim = count < TRACKING_MAX_MONTHS ? count : TRACKING_MAX_MONTHS;
 
-    /* 1) Отбираем вкладки месяцев этого обновления (без дублей по смыслу:
-          месяц -> "MM.YYYY") и запоминаем, есть ли по каждой вкладка. */
+    /* 1) Отбираем вкладки месяцев этого обновления (месяц -> "MM.YYYY",
+          повторные месяцы отбрасываем) и запоминаем, есть ли по каждой вкладка. */
     char tablist[TRACKING_MAX_MONTHS][64];
     int exists[TRACKING_MAX_MONTHS];
     const char *tabptr[TRACKING_MAX_MONTHS];
@@ -437,6 +481,10 @@ int tracking_cache_refresh(TrackingService *svc, const char *const *months, int 
         int pmon = 0, pyear = 0;
         if (month_tab_and_parts(svc, months[i], tab, sizeof(tab), &pmon, &pyear) != 0)
             continue;
+        int dup = 0;
+        for (int j = 0; j < ntab; j++)
+            if (strcmp(tablist[j], tab) == 0) { dup = 1; break; }
+        if (dup) continue;   /* один и тот же месяц дважды -> один in.(...) */
         snprintf(tablist[ntab], sizeof(tablist[ntab]), "%s", tab);
         exists[ntab] = 0;
         if (have_tabs) {
@@ -452,21 +500,35 @@ int tracking_cache_refresh(TrackingService *svc, const char *const *months, int 
           Если кэш уже свеж по всем месяцам — запроса нет вовсе. */
     if (ntab > 0 && sb_enabled()) {
         SbMonthRate rates[TRACKING_MAX_MONTHS];
+        /* rates[] — только приёмник: нужен побочный эффект вызова
+           (пополнение кэша ставок). Сама ставка читается ниже через
+           month_rate_ex() (кэш -> БД -> HOURLY_RATE). */
         int nr = sb_month_rates_all(tabptr, ntab, rates, TRACKING_MAX_MONTHS);
+        (void)rates;
         if (nr < 0)
             trk_log("rates: БД недоступна, ставки из кэша/по умолчанию");
     }
 
     /* 3) Отметки всех месяцев — ОДИН запрос (было: по запросу на месяц).
           Ошибка bulk-запроса — не «пусто»: ниже уходим в старый путь
-          по одному месяцу, и только потом в Google. */
+          по одному месяцу, и только потом в Google.
+          При выключенной БД запроса нет вовсе (как и у ставок) — без лога. */
     cJSON *rows = NULL;
-    if (ntab > 0) {
+    if (ntab > 0 && sb_enabled()) {
         int bst = 0;
         char *bulk = sb_time_entries_months(tabptr, ntab, &bst);
         if (bulk && bst >= 200 && bst <= 299) {
             rows = cJSON_Parse(bulk);
             if (rows && !cJSON_IsArray(rows)) { cJSON_Delete(rows); rows = NULL; }
+            /* 31 день × TRACKING_MAX_MONTHS — верхняя граница честного ответа:
+               больше строк значит, что сервер урезал выборку (max-rows) и
+               часть месяцев в ответе отсутствует/неполна. */
+            if (rows && cJSON_GetArraySize(rows) > TRACKING_MAX_MONTHS * 31) {
+                trk_log("bulk time_entries: %d строк — ответ урезан, по одному месяцу",
+                        cJSON_GetArraySize(rows));
+                cJSON_Delete(rows);
+                rows = NULL;
+            }
         }
         if (!rows)
             trk_log("bulk time_entries: HTTP %d, обновляем по одному месяцу", bst);
@@ -480,7 +542,12 @@ int tracking_cache_refresh(TrackingService *svc, const char *const *months, int 
            и не чаще GOOGLE_SYNC_TTL: иначе при лежащей БД каждый тик
            скачивал бы все листы учёта времени. */
         int code = 500;
-        if (rows && tracking_days_from_rows(svc, tab, rows, out, sizeof(out)) == 0)
+        /* Месяц берём из bulk-ответа только если он там действительно есть:
+           пустой результат по отсутствующему месяцу затёр бы валидный кэш
+           (срезка max-rows неотличима от «месяца нет»). Такой месяц читаем
+           отдельным запросом — дешевле тихой потери часов. */
+        if (rows && rows_has_month(rows, tab) &&
+            tracking_days_from_rows(svc, tab, rows, out, sizeof(out)) == 0)
             code = 200;
         else if (tracking_days_from_db(svc, tab, out, sizeof(out)) == 0)
             code = 200;

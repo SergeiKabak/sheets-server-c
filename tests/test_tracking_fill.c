@@ -22,6 +22,8 @@ static int g_h_status = 200;        /* общий/upsert (POST time_entries) */
 static char *g_h_body = NULL;       /* тело для общего запроса */
 static char *g_h_day_body = NULL;   /* ответ чтения одного дня (sb_time_day_read) */
 static char *g_h_list_body = NULL;  /* ответ списка дней месяца (push) */
+static char *g_h_bulk_body = NULL;  /* ответ bulk-выборки отметок (month=in.(...)) */
+static char *g_h_rates_body = NULL; /* ответ bulk-выборки ставок (select=month,rate) */
 static int g_h_gets = 0;
 static char g_last_h_url[1024];
 
@@ -37,6 +39,13 @@ char *http_request_h(const char *method, const char *url,
     if (status) *status = g_h_status;
     if (url && strstr(url, "day=eq."))            /* чтение одного дня */
         return g_h_day_body ? strdup(g_h_day_body) : strdup("[]");
+    /* bulk-выборки: отметки нескольких месяцев и ставки всех месяцев.
+       По умолчанию NULL, т. е. «запрос не удался» — прежние тесты
+       продолжают работать фоллбэком по одному месяцу. */
+    if (url && strstr(url, "select=month,day"))
+        return g_h_bulk_body ? strdup(g_h_bulk_body) : NULL;
+    if (url && strstr(url, "/month_rates?select=month,rate"))
+        return g_h_rates_body ? strdup(g_h_rates_body) : NULL;
     if (url && strstr(url, "select=day,t_in"))    /* список дней (push) */
         return g_h_list_body ? strdup(g_h_list_body) : strdup("[]");
     return g_h_body ? strdup(g_h_body) : NULL;
@@ -153,6 +162,17 @@ static void check(int cond, const char *what) {
         printf("FAIL %s\n", what);
         fails++;
     }
+}
+
+/* Файл целиком в буфер (для побайтового сравнения кэша месяца). */
+static int read_text(const char *path, char *out, size_t cap) {
+    if (!cap) return 0;
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    size_t n = fread(out, 1, cap - 1, f);
+    fclose(f);
+    out[n] = '\0';
+    return 1;
 }
 
 int main(int argc, char **argv) {
@@ -320,6 +340,24 @@ int main(int argc, char **argv) {
     check(access("/tmp/trk_days_10.2025.json", R_OK) != 0,
           "cache: пустой кэш 10.2025 сброшен");
 
+    /* Фоллбэк Google после ошибки притормаживается маркером /tmp/trk_gfb_<tab>:
+       при лежащих БД+Google каждый /api/month по устаревшему кэшу тянул бы
+       лист синхронно. */
+    {
+        remove("/tmp/trk_days_10.2024.json");
+        remove("/tmp/trk_gfb_10.2024");
+        FILE *mf = fopen("/tmp/trk_gfb_10.2024", "wb");
+        check(mf != NULL, "google-throttle: маркер недавней ошибки создан");
+        if (mf) fclose(mf);
+        int gets_thr = g_values_gets;
+        code = tracking_days_json(&svc, "Октябрь 2024", out, sizeof(out));
+        printf("days throttled: %d %s\n", code, out);
+        check(code == 500, "google-throttle: после недавней ошибки — 500 без Google");
+        check(g_values_gets == gets_thr, "google-throttle: запроса в Google нет");
+        remove("/tmp/trk_gfb_10.2024");
+        remove("/tmp/trk_days_10.2024.json");
+    }
+
     /* Диагностическое создание вкладки без записи дня. */
     code = tracking_ensure_month(&svc, "Октябрь 2024", out, sizeof(out));
     printf("ensure month: %d %s\n", code, out);
@@ -419,6 +457,83 @@ int main(int argc, char **argv) {
     check(g_put_count > put_before, "erase(google): строка перезаписана (PUT)");
     check(g_last_put && strstr(g_last_put, "\"05.10.2026\",\"\",\"\",\"\",\"500\""),
           "erase(google): приход/уход/часы/сумма д5 очищены, ставка сохранилась");
+
+    /* ==== Bulk-чтение отметок: кэш месяца побайтово тот же ====
+       Заглушка отдаёт /time_entries?month=in.(…) одним массивом двух
+       месяцев; затем bulk «падает» и работает прежний путь по одному
+       месяцу. Содержимое /tmp/trk_days_<tab>.json обязано совпасть. */
+    {
+        char rates_dir[] = "/tmp/test_trk_rates_XXXXXX";
+        check(mkdtemp(rates_dir) != NULL, "bulk: изолированный каталог кэша ставок");
+        setenv("TRK_RATE_DIR", rates_dir, 1);
+
+        remove("/tmp/trk_days_09.2026.json");
+        remove("/tmp/trk_days_10.2026.json");
+        free(g_h_bulk_body);
+        g_h_bulk_body = strdup(
+            "[{\"month\":\"09.2026\",\"day\":7,\"t_in\":\"09:00\",\"t_out\":\"17:00\","
+            "\"hours\":8.0,\"amount\":4000.0},"
+            "{\"month\":\"10.2026\",\"day\":7,\"t_in\":\"09:00\",\"t_out\":\"17:00\","
+            "\"hours\":8.0,\"amount\":4000.0}]");
+        free(g_h_rates_body);
+        g_h_rates_body = strdup("[]");
+        g_h_status = 200;
+
+        int nref = tracking_cache_refresh(&svc, labels, 2);
+        char bulk_sep[16384] = "", bulk_oct[16384] = "";
+        int have_bulk = (nref == 2) &&
+                        read_text("/tmp/trk_days_09.2026.json", bulk_sep, sizeof(bulk_sep)) &&
+                        read_text("/tmp/trk_days_10.2026.json", bulk_oct, sizeof(bulk_oct));
+        check(have_bulk, "bulk: два месяца обновлены из одного ответа");
+        check(strstr(bulk_oct, "\"7\":{\"in\":\"09:00\",\"out\":\"17:00\","
+                               "\"hours\":\"8.00\",\"sum\":\"4000.00\"}") != NULL,
+              "bulk: дни разобраны из общего массива");
+
+        /* bulk ломается -> прежний путь: по одному запросу на месяц */
+        free(g_h_bulk_body);
+        g_h_bulk_body = NULL;
+        remove("/tmp/trk_days_09.2026.json");
+        remove("/tmp/trk_days_10.2026.json");
+        nref = tracking_cache_refresh(&svc, labels, 2);
+        char one_sep[16384] = "", one_oct[16384] = "";
+        int have_one = (nref == 2) &&
+                       read_text("/tmp/trk_days_09.2026.json", one_sep, sizeof(one_sep)) &&
+                       read_text("/tmp/trk_days_10.2026.json", one_oct, sizeof(one_oct));
+        check(have_one, "bulk: ошибка bulk -> обновление по одному месяцу");
+        check(have_bulk && have_one &&
+              strcmp(bulk_sep, one_sep) == 0 && strcmp(bulk_oct, one_oct) == 0,
+              "bulk: /tmp/trk_days_<tab>.json побайтово тот же, что без bulk");
+
+        /* Урезанный bulk (месяца нет в ответе) не должен затирать кэш
+           пустым: месяц читается отдельным запросом к БД. */
+        free(g_h_bulk_body);
+        g_h_bulk_body = strdup(
+            "[{\"month\":\"09.2026\",\"day\":7,\"t_in\":\"09:00\",\"t_out\":\"17:00\","
+            "\"hours\":8.0,\"amount\":4000.0}]");
+        remove("/tmp/trk_days_09.2026.json");
+        remove("/tmp/trk_days_10.2026.json");
+        nref = tracking_cache_refresh(&svc, labels, 2);
+        char cut_sep[16384] = "", cut_oct[16384] = "";
+        int have_cut = (nref == 2) &&
+                       read_text("/tmp/trk_days_09.2026.json", cut_sep, sizeof(cut_sep)) &&
+                       read_text("/tmp/trk_days_10.2026.json", cut_oct, sizeof(cut_oct));
+        check(have_cut && strstr(cut_oct, "\"7\":{\"in\":\"09:00\"") != NULL &&
+              strstr(cut_oct, "\"days\":{}") == NULL,
+              "bulk: месяца нет в урезанном ответе -> часы не потеряны");
+        check(have_one && have_cut && strcmp(one_oct, cut_oct) == 0,
+              "bulk: урезанный ответ -> тот же файл, что без bulk");
+
+        remove("/tmp/trk_days_09.2026.json");
+        remove("/tmp/trk_days_10.2026.json");
+        unsetenv("TRK_RATE_DIR");
+        /* пустой каталог кэша ставок не оставляем */
+        char rp[128];
+        snprintf(rp, sizeof(rp), "%s/trk_rate_09.2026", rates_dir);
+        remove(rp);
+        snprintf(rp, sizeof(rp), "%s/trk_rate_10.2026", rates_dir);
+        remove(rp);
+        rmdir(rates_dir);
+    }
 
     printf(fails ? "\nFAILED: %d\n" : "\nALL TESTS PASSED\n", fails);
     return fails ? 1 : 0;

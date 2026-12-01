@@ -794,6 +794,9 @@ int sb_month_rate_get(const char *month_tab, double *rate) {
 int sb_month_rates_all(const char *const *months, int nmonths,
                        SbMonthRate *out, int max) {
     if (!sb_on || !out || max <= 0) return -1;
+    /* NULL по контракту = «месяцев не просили» (только bulk-выборка,
+       без записи «ставки нет»), а не повод разыменовывать months[i]. */
+    if (!months) nmonths = 0;
 
     /* Тёплый кэш: если по всем запрошенным месяцам ставка уже известна
        и свежа, в БД не ходим — обновление кэша отметок обходится без
