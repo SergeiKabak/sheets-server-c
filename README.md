@@ -53,8 +53,20 @@ make run        # сборка + запуск с подгрузкой .env
 `TZ_OFFSET_SECONDS` — смещение локального времени, `WEB_DIR` — каталог статики,
 `GOOGLE_API_BASE` / `GOOGLE_DRIVE_BASE` — подмена адресов Google в тестах.
 
+Плюс алиасы и внутренние переопределения: `SUPABASE_SERVICE_ROLE_KEY`
+(фоллбэк, если не задан `SUPABASE_SECRET_KEY`), `TRACKING_SHARE_EMAIL`
+(на этот адрес шарится созданный лист «Time tracking»; виден в `/diag/tracking`),
+`TRACKING_SHEET_TITLE` (имя листа, по умолчанию `Time tracking`),
+`HEARTBEAT_PATH` (файл метки живости), `TRK_TOKEN_CACHE` (файл кэша токена
+Service Account), `RENDER_GIT_BRANCH` / `RENDER_GIT_COMMIT` (что показывает
+`/version`).
+
 `WEBHOOK_SECRET` и `DIAG_TOKEN` — часть контура безопасности, подробности и
-порядок настройки в **[docs/SECURITY.md](docs/SECURITY.md)**.
+порядок настройки в **[docs/SECURITY.md](docs/SECURITY.md)**. Работают они
+только вместе с модулем проверки секретов (`src/server/auth.c`): модуль и
+документ вливаются одной веткой. Пока модуля нет в сборке, сервер эти
+переменные **не читает**, а `/diag*` отвечает без проверки токена — не
+считайте их защитой, пока `src/server/auth.c` не появился в дереве.
 
 Эти переменные код **не читает**, задавать их не нужно:
 `PASSWORD`, `SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_JWKS_URL`, `HOST_NAME`
@@ -85,9 +97,12 @@ make test-js         # логика Mini App (нужен jsdom)
   на macOS прощает предупреждения, которые gcc 14 с `-Werror` превращает
   в падение сборки образа;
 - **tests** — `libcurl4-openssl-dev` на ubuntu-latest, затем `make test-supabase
-  test-core test-reminders test-bot test-http` и `bash tests/run.sh`.
+  test-core test-reminders test-bot test-http`, `bash tests/run.sh`
+  и `make test-js` (ставит `jsdom` через `npm i --no-save`, ловит регрессии
+  логики Mini App).
 
-Локально те же проверки: `make build` и перечисленные таргеты `make`.
+Локально те же проверки: `make build` и перечисленные таргеты `make`
+(`make test-js` требует node и jsdom).
 
 ## Структура кода
 
@@ -121,3 +136,8 @@ Docker на Render: `Dockerfile` собирает `server_app` из `src/` и к
 статику Mini App из `web/`. Перед деплоем убедитесь, что CI зелёный:
 сборка образа на Render повторит `docker-build` из workflow.
 Проверка задеплоенного коммита — `GET /version`.
+
+Бинарник в образе собирается с `-s` (символы удалены) — образ меньше, но
+стек-трейсы падений на Render будут без имён функций и номеров строк.
+Локальный `make build` собирает без `-s`: для разбора падения воспроизведите
+его локально или соберите образ, убрав `-s` из `RUN gcc ...` в `Dockerfile`.

@@ -90,9 +90,13 @@
 | `src/domain/schedule.c` | Список коллег и его печать в JSON (чистые функции) |
 | `src/server/router.c` | Маршрутизация: `/api/cabinet` -> `web/api_schedule.c` |
 | `src/server/http_request.c` | Разбор запроса: таймаут сокета, `Content-Length`, тело |
-| `src/server/auth.c` | Проверка секретов: подпись `/webhook`, `DIAG_TOKEN` для `/diag*` |
+| `src/server/auth.c` | Проверка секретов: подпись `/webhook`, `DIAG_TOKEN` для `/diag*` (вливается вместе с контуром безопасности) |
 | `web/js/calendar.js`, `web/js/api.js` | Фронтенд Mini App (тап по кабинету -> диалог коллег) |
 | `docs/DEPLOY_CABINET.md` | Эта инструкция |
+
+> `src/server/auth.c` может отсутствовать в текущем дереве: он приезжает
+> веткой security. До этого `/diag*` открыт — не полагайтесь на
+> `DIAG_TOKEN`/`WEBHOOK_SECRET` (подробности в `README.md`).
 
 Полная карта модулей — в `ARCHITECTURE.md`.
 

@@ -79,11 +79,17 @@ src/
 | `web/static_files` | раздача `web/` с ETag и Cache-Control |
 | `web/api_schedule` | `/api/months`, `/api/month`, `/api/cabinet` |
 | `web/api_tracking` | `/api/tracking/*`, `/diag/tracking*` |
-| `web/diag` | `/diag`, `/diag/cabinet`, `/diag/supabase` (доступ — по `DIAG_TOKEN`) |
+| `web/diag` | `/diag`, `/diag/cabinet`, `/diag/supabase` (доступ — по `DIAG_TOKEN`, см. `server/auth`) |
 | `server/http_server` | сокет, приём запроса, fork на соединение |
 | `server/http_request` | разбор запроса: таймауты сокета (10 с), Content-Length, тело |
 | `server/auth` | проверка секретов: `X-Telegram-Bot-Api-Secret-Token` у `/webhook`, `DIAG_TOKEN` у `/diag*`; сравнение за постоянное время |
 | `server/router` | таблица маршрутов |
+
+> Контур безопасности (`server/auth`, переменные `WEBHOOK_SECRET` /
+> `DIAG_TOKEN`, `docs/SECURITY.md`) вливается отдельной веткой вместе
+> с модулем `src/server/auth.c`. Пока его нет в дереве, переменные не
+> читаются, `/webhook` не проверяет подпись, а `/diag*` открыт —
+> ветка CI сама по себе защиту не даёт и без security в релиз не идёт.
 
 ## Поток графика смен
 
