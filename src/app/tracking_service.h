@@ -50,13 +50,20 @@ int tracking_month_total(TrackingService *svc, const char *month,
  *  "hours":"7.17","sum":"3585.00"}}} */
 int tracking_days_json(TrackingService *svc, const char *month, char *out, size_t cap);
 
+/* То же, но с отчётом о фактическом источнике: *source (может быть NULL)
+ * получает "cache" | "db" | "google" | "google-skip" (фоллбэк Google
+ * приторможен после недавней ошибки) либо NULL при ошибке/неверном месяце. */
+int tracking_days_json_src(TrackingService *svc, const char *month, char *out,
+                           size_t cap, const char **source);
+
 /* То же, но только из локального кэша (без обращения к Google/БД).
  * Возвращает 0, если свежий кэш есть; -1 — если кэша нет/он устарел. */
 int tracking_days_cached_json(TrackingService *svc, const char *month,
                                char *out, size_t cap);
 
-/* Обновляет кэш отметок для месяцев графика. Вызывается фоновым
- * процессом. months — названия месяцев из расписания. */
+/* Обновляет кэш отметок для переданных месяцев. Вызывается фоновым
+ * процессом; фон передаёт только текущий месяц (предпрогрев), остальные
+ * месяцы читаются по запросу /api/month. Повторные месяцы отбрасываются. */
 int tracking_cache_refresh(TrackingService *svc, const char *const *months, int count);
 
 /* Выгрузка БД -> Google (БД — первоисточник, Google — архив):

@@ -41,21 +41,26 @@ static void ok(int cond, const char *msg) {
 
 /* ---------- заглушки Telegram ---------- */
 
-void telegram_send_text(const char *t, long long c, const char *text) {
+/* Заглушки возвращают 200 — так же, как живой Bot API при успехе
+   (сигнатуры — int, см. infra/telegram_api.h: по коду ответа
+   reminders_flush решает, ставить ли sent). */
+int telegram_send_text(const char *t, long long c, const char *text) {
     (void)t; (void)c;
     sent_count++;
     snprintf(last_text, sizeof(last_text), "%s", text ? text : "");
     last_markup[0] = '\0';
     if (text && strstr(text, "бот-график")) saw_help = 1;
+    return 200;
 }
 
-void telegram_send_text_markup(const char *t, long long c, const char *text,
-                               const char *markup) {
+int telegram_send_text_markup(const char *t, long long c, const char *text,
+                              const char *markup) {
     (void)t; (void)c;
     sent_count++;
     snprintf(last_text, sizeof(last_text), "%s", text ? text : "");
     snprintf(last_markup, sizeof(last_markup), "%s", markup ? markup : "");
     if (text && strstr(text, "бот-график")) saw_help = 1;
+    return 200;
 }
 
 void telegram_answer_callback(const char *t, const char *id, const char *text) {

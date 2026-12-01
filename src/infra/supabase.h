@@ -47,12 +47,22 @@ void sb_row(const char *month, int day, const char *employee,
    неудачных HTTP-вызовов. */
 int  sb_flush(const char *const *months, int nmonths, int *errors);
 
-/* Строка журнала sync_log (fire-and-forget): ошибка синхронизации.
-   Вызывается только при сбоях — успешный обход виден по метке
-   /tmp/last_cycle (infra/heartbeat.h). Читает журнал только /diag/supabase;
-   ни бот, ни Mini App его не смотрят. Строки старше недели чистит
-   sb_sync_log_purge. */
+/* Строка журнала sync_log (fire-and-forget): ошибка синхронизации или
+   отметка суточного блока (kind="daily_push", ok=true). Успешный обход
+   виден по метке /tmp/last_cycle (infra/heartbeat.h); в обычные сутки в
+   журнал попадает только одна строка daily_push. Читает журнал только
+   /diag/supabase; ни бот, ни Mini App его не смотрят. Строки старше
+   недели чистит sb_sync_log_purge. */
 void sb_log(const char *kind, const char *month, int rows, int ok, const char *error);
+
+/* Когда последний раз писали строку sync_log вида kind (например
+ * "daily_push"). Возвращает секунды с эпохи, 0 — такой отметки нет,
+ * -1 — БД/сеть недоступны.
+ * Нужна фоновому циклу, чтобы суточный блок (кэш коллег + полная выгрузка
+ * в Google + purge) выполнялся не на КАЖДОМ старте процесса (на Render /tmp
+ * пуст, локальные метки не выживают), а не чаще, чем раз в сутки.
+ * Запрос — одна строка, ~200 Б. */
+long long sb_sync_log_last(const char *kind);
 
 /* Убирает строки sync_log старше before (UTC, секунды с эпохи).
    Журнал нужен только для диагностики свежих циклов, поэтому старые
@@ -79,6 +89,14 @@ int sb_time_upsert(const char *month_tab, int day,
    или сетевая ошибка, иначе HTTP-код. */
 int sb_time_day_delete(const char *month_tab, int day);
 
+/* Отметки сразу нескольких месяцев ОДНИМ запросом (вместо N запросов):
+   GET /time_entries?month=in.(a,b,c)&select=month,day,t_in,t_out,hours,amount
+       &order=month,day
+   Возвращает тело ответа (JSON-массив строк; освобождает caller) или NULL;
+   *status — HTTP-код (0 при сетевой ошибке). NULL или не-2xx — ОШИБКА:
+   вызывающая сторона не должна считать месяцы пустыми (нужен фоллбэк). */
+char *sb_time_entries_months(const char *const *tabs, int n, int *status);
+
 /* Чтение одного дня для записи (fill/clock): GET ...&month=eq.X&day=eq.N.
    0 — день есть (строки скопированы; пустые означают незаполненный день),
    1 — дня нет, -1 — ошибка БД (вызывающая сторона уходит в фоллбэк). */
@@ -90,12 +108,35 @@ int sb_time_day_read(const char *month_tab, int day,
 
 /* Ставка за час на месяц (таблица month_rates).
    0 — ставка есть (в *rate), 1 — для месяца ставка не задана,
-   -1 — БД недоступна/ошибка. */
+   -1 — БД недоступна/ошибка.
+
+   Сначала читается /tmp-кэш ставки `/tmp/trk_rate_<tab>` (TTL 600 с,
+   константа SB_RATE_TTL): ставку меняют вручную и редко, а спрашивают её
+   и обновление кэша отметок, и каждый запрос дня/месяца. Запись ставки
+   кэш сбрасывает (sb_month_rate_set). Каталог кэша переопределяется
+   env-переменной TRK_RATE_DIR (изоляция тестов). */
 int sb_month_rate_get(const char *month_tab, double *rate);
 
 /* Сохраняет ставку месяца (upsert по month). Возвращает HTTP-код
    (2xx — успех), 0 — выключено/сетевая ошибка/неверные аргументы. */
 int sb_month_rate_set(const char *month_tab, const char *rate);
+
+/* Ставка одного месяца из bulk-выборки (sb_month_rates_all). */
+typedef struct {
+    char   month[32];
+    double rate;
+} SbMonthRate;
+
+/* ВСЕ явные ставки месяцев ОДНИМ запросом: GET /month_rates?select=month,rate.
+   months (может быть NULL) — месяцы, которые нужны вызывающему: их кэш
+   пополняется и записью «ставки нет», поэтому обновление кэша отметок не
+   делает ни одного отдельного запроса ставки; если кэш по всем запрошенным
+   месяцам ещё свеж — в БД не ходим вовсе. NULL (как и nmonths <= 0)
+   допустим: тогда делается только сама bulk-выборка, без «ставки нет».
+   out (не NULL) заполняется явными ставками (до max штук).
+   Возвращает число явных ставок (0 — ставок нет), -1 — БД недоступна/ошибка. */
+int sb_month_rates_all(const char *const *months, int nmonths,
+                       SbMonthRate *out, int max);
 
 /* Пересчёт суммы одного дня при смене ставки месяца:
    PATCH amount для строки (month, day). HTTP-код, 0 — ошибка. */
@@ -122,7 +163,11 @@ int sb_reminder_add_kind(long long chat_id, const char *kind, long long remind_a
                          const char *text);
 
 /* Забирает созревшие (remind_at <= now, sent=false) напоминания.
-   Возвращает число записей (0 — нет или ошибка). */
+   Возвращает число записей, 0 — созревших нет (пустой ответ БД или
+   синхронизация выключена), -1 — ошибка (сеть, HTTP не 2xx, нечитаемый
+   JSON) или неверные аргументы (out == NULL / max <= 0). «Пусто» и
+   «ошибка» различаются намеренно: после ошибки опрос повторяется на
+   следующем тике без пятиминутной паузы (см. app/reminder_service.c). */
 int sb_reminder_due(long long now, SbReminder *out, int max);
 
 /* Моменты уже запланированных напоминаний чата с remind_at >= from
@@ -196,8 +241,9 @@ int sb_month_meta_list(SbMonthMeta *out, int max);
 /* Диагностика для GET /diag/supabase (ручной мониторинг между этапами):
    точные счётчики schedule (всего/валидных/служебных), построчно по месяцам,
    time_entries, возраст последнего обхода (метка /tmp/last_cycle) и
-   последние ошибки из sync_log
-   (пульс). months/nmonths — месяцы из файлового кэша.
+   последние ошибки из sync_log (записи с ok=false; строка daily_push /
+   успешного обхода сюда не попадает). months/nmonths — месяцы из
+   файлового кэша.
    Возвращает 0, -1 если общий счёт не получен или sync выключен. */
 int sb_diag(const char *const *months, int nmonths, char *out, size_t cap);
 

@@ -1,8 +1,11 @@
 /* app/tracking_cache.h — кэш отметок времени и флаги выгрузки.
  *
- *   /tmp/trk_days_<tab>.json — отметки месяца (обновляется фоновым циклом)
+ *   /tmp/trk_days_<tab>.json — отметки месяца (фоновый цикл прогревает
+ *                             только ТЕКУЩИЙ месяц; остальные — по запросу)
  *   /tmp/trk_tabs.txt        — список вкладок-месяцев Google (TTL — час)
  *   /tmp/gdirty_<tab>        — флаг «месяц ждёт выгрузки в Google»
+ *   /tmp/trk_rate_<tab>      — ставка месяца (TTL 600 с, SB_RATE_TTL;
+ *                             пишется в src/infra/supabase.c)
  */
 #ifndef SHEETS_APP_TRACKING_CACHE_H
 #define SHEETS_APP_TRACKING_CACHE_H
@@ -19,7 +22,10 @@ extern "C" {
  * Раньше это происходило на каждом тике (60 с) — по запросу в Supabase
  * на каждый месяц, то есть тысячи запросов в сутки только за счёт кэша.
  * Отметки пишутся через write-through и инвалидируют кэш сразу
- * (trk_cache_invalidate), поэтому 10 минут — достаточная свежесть. */
+ * (trk_cache_invalidate), поэтому 10 минут — достаточная свежесть.
+ * С этапа 5.6 фон прогревает только ТЕКУЩИЙ месяц (один bulk-запрос на
+ * все нужные месяцы), а остальные месяцы заполняются по запросу
+ * (/api/tracking/days, /api/month -> tracking_days_json -> БД). */
 #define TRK_REFRESH_TTL (10 * 60)
 
 /* Возраст кэша отметок, при котором Mini App ещё отвечает из файла.

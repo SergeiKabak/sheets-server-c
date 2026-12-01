@@ -134,9 +134,25 @@ int month_api_month_json(TrackingService *svc, const char *query,
     MonthSchedule *m = have_db ? &db_month : &months[idx];
 
     /* Отметки Time tracking — из своего кэша (обновляется фоновым циклом,
-       инвалидируется при записи — поэтому их НЕ кэшируем в mresp) */
+       инвалидируется при записи — поэтому их НЕ кэшируем в mresp).
+       Фон прогревает только ТЕКУЩИЙ месяц, поэтому для остальных месяцев
+       свежего /tmp-кэша обычно нет: в этом случае берём отметки из БД
+       (tracking_days_json: кэш -> БД -> Google), а не отдаём "trk":null —
+       иначе в Mini App пропадали бы часы/суммы прошлых месяцев. */
     char trk[16384];
+    const char *trk_src = NULL;
     int have_trk = (tracking_days_cached_json(svc, m->title, trk, sizeof(trk)) == 0);
+    if (have_trk) {
+        trk_src = "cache";
+    } else {
+        /* tracking_days_json_src: источник пишем в лог реальный (БД/Google),
+           а не «db» на любой успешный путь */
+        have_trk = (tracking_days_json_src(svc, m->title, trk, sizeof(trk),
+                                           &trk_src) == 200);
+        fprintf(stderr, "[cache] trk '%s' <- %s (%s)\n",
+                m->title, trk_src ? trk_src : "нет источника",
+                have_trk ? "ok" : "нет данных");
+    }
 
     /* Ответ графика: кэш готового ответа -> мгновенно, без HTTP к Supabase;
        при промахе строим (Supabase -> файловый кэш) и кладём в кэш */
