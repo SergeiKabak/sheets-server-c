@@ -33,6 +33,9 @@ void bot_process_update(BotService *bot, const char *body);
 /* Устанавливает кнопку меню чата (Mini App). */
 void bot_set_menu_button(BotService *bot);
 
+/* Регистрирует команды бота (меню «/» у поля ввода). */
+void bot_set_commands(BotService *bot);
+
 #ifdef __cplusplus
 }
 #endif

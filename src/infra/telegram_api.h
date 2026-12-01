@@ -37,6 +37,10 @@ int telegram_edit_html_markup(const char *bot_token, long long chat_id,
 void telegram_answer_callback(const char *bot_token, const char *cq_id,
                                const char *text);
 
+/* Регистрирует список команд бота: они появляются в меню «/» у поля ввода.
+ * Набор фиксированный (app решает, какие команды рекламировать). */
+int telegram_set_commands(const char *bot_token);
+
 /* Устанавливает кнопку меню чата (открывает Mini App одним кликом). */
 int telegram_set_menu_button(const char *bot_token, const char *miniapp_url);
 

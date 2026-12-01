@@ -46,6 +46,7 @@ int main(void) {
        Дальше её страхует фоновый цикл — раз в сутки (MENU_BUTTON_TTL),
        а не каждый тик: setChatMenuButton — это POST в Telegram. */
     bot_set_menu_button(&app.bot);
+    bot_set_commands(&app.bot);   /* «/» в поле ввода: graph/track/remind/help */
 
     /* ВАЖНО: НЕ игнорируем SIGCHLD — на Linux это ломает waitpid() внутри
        accept-цикла: обработчики соединений не рейпятся и копятся зомби. */

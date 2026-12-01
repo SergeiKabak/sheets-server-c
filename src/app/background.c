@@ -255,6 +255,7 @@ void background_run(AppContext *app) {
         if (time(NULL) - last_menu >= MENU_BUTTON_TTL) {
             last_menu = time(NULL);
             bot_set_menu_button(&app->bot);
+            bot_set_commands(&app->bot);   /* команды могли сброситься у Telegram */
         }
         sleep(CACHE_TTL);
     }

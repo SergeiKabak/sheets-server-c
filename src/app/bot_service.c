@@ -14,7 +14,9 @@
 #include <string.h>
 
 /* Клавиатура учёта времени (Пришла / Ушла / Напомнить) в JSON-виде. */
-#define TRACK_KEYBOARD_JSON "{\"keyboard\":[[{\"text\":\"Пришла\"},{\"text\":\"Ушла\"}],[{\"text\":\"Напомнить\"}]],\"resize_keyboard\":true,\"is_persistent\":true}"
+/* Reply-клавиатура: «График» открывает таблицу смен прямо в чате (без
+ * Mini App) — это и есть быстрый запуск графика из меню. */
+#define TRACK_KEYBOARD_JSON "{\"keyboard\":[[{\"text\":\"Пришла\"},{\"text\":\"Ушла\"}],[{\"text\":\"📊 График\"},{\"text\":\"Напомнить\"}]],\"resize_keyboard\":true,\"is_persistent\":true}"
 
 /* TRACK_INLINE_JSON — в app/bot_keyboards.h (нужна и напоминаниям). */
 
@@ -37,7 +39,7 @@
 
 static const char HELP_MSG[] =
     "Привет! Я бот-график смен.\n\n"
-    "График — /график (прямо в чате, по неделям)\n"
+    "График — кнопка «📊 График» или /график (прямо в чате)\n"
     "Отметить время — кнопки внизу\n"
     "Напомнить — смена завтра или каждый день по графику\n"
     "Полный календарь — кнопка меню чата (Mini App)";
@@ -48,6 +50,11 @@ void bot_service_init(BotService *bot, const AppConfig *cfg,
     memset(bot, 0, sizeof(*bot));
     bot->cfg = cfg;
     bot->tracking = tracking;
+}
+
+void bot_set_commands(BotService *bot) {
+    if (!bot || !bot->cfg) return;
+    telegram_set_commands(bot->cfg->bot_token);   /* без токена вернёт -1 */
 }
 
 void bot_set_menu_button(BotService *bot) {
@@ -338,8 +345,8 @@ void bot_process_update(BotService *bot, const char *body) {
                        strstr(text, "Отметить") || strstr(text, "время")) {
                 send_track_inline(bot, cid);
                 send_track_menu(bot, cid);
-            } else if (strstr(low, "/график") || strstr(low, "/graph") ||
-                       strstr(low, "/schedule") || strcmp(low, "график") == 0) {
+            } else if (strstr(low, "график") || strstr(text, "График") ||
+                       strstr(low, "/graph") || strstr(low, "/schedule")) {
                 /* График прямо в чате: сетка на неделю + кнопки навигации.
                    Reply-клавиатуру не пересылаем — она уже на экране. */
                 graph_show(bot, cid, NULL, 0, 0);

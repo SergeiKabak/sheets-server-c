@@ -96,6 +96,13 @@ int telegram_set_menu_button(const char *t, const char *url) {
     return 200;
 }
 
+static int commands_set = 0;
+int telegram_set_commands(const char *t) {
+    (void)t;
+    commands_set++;
+    return 200;
+}
+
 /* ---------- хелперы ---------- */
 
 static void feed(BotService *bot, const char *text) {
@@ -186,6 +193,18 @@ int main(void) {
     ok(strstr(last_markup, "\"keyboard\"") != NULL,
        "справка идёт вместе с reply-клавиатурой");
 
+    /* ---------- кнопка «График» и команды в меню ---------- */
+    feed(&bot, "привет");
+    ok(strstr(last_markup, "📊 График") != NULL,
+       "в reply-клавиатуре есть кнопка «📊 График»");
+    ok(strstr(last_markup, "Напомнить") != NULL &&
+       strstr(last_markup, "Пришла") != NULL && strstr(last_markup, "Ушла") != NULL,
+       "остальные кнопки клавиатуры на месте");
+
+    commands_set = 0;
+    bot_set_commands(&bot);
+    ok(commands_set == 1, "bot_set_commands регистрирует меню «/»");
+
     /* ---------- график смен прямо в чате ---------- */
     /* Кэш месяцев подменяем своим файлом: иначе тест затёр бы кэш живого
        сервера на этой же машине. */
@@ -248,6 +267,12 @@ int main(void) {
            "в графике есть кнопки отметок");
         ok(has(last_markup, "https://example.com/app"),
            "в графике есть кнопка Mini App");
+
+        /* Кнопка клавиатуры приходит обычным текстом «📊 График». */
+        last_html[0] = '\0';
+        feed(&bot, "📊 График");
+        ok(has(last_html, "<pre>") && has(last_html, "| День"),
+           "кнопка «📊 График» открывает таблицу, как /график");
 
         /* Нажатие «▶»: правим то же сообщение, а не шлём новое. */
         edit_count = 0;

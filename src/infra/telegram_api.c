@@ -143,6 +143,22 @@ void telegram_answer_callback(const char *bot_token, const char *cq_id,
     http_post_form(url, post);
 }
 
+int telegram_set_commands(const char *bot_token) {
+    if (!bot_token || !*bot_token) return -1;
+    /* Команды Telegram — только [a-z0-9_]; описания можно по-русски.
+     * Нажатие на команду просто отправляет текст «/graph» — маршрутизация
+     * уже понимает /graph, /график и кнопку «График». */
+    const char *json =
+        "{\"commands\":["
+        "{\"command\":\"graph\",\"description\":\"График смен: дни, кабинеты, с кем работаем\"},"
+        "{\"command\":\"track\",\"description\":\"Отметить приход/уход\"},"
+        "{\"command\":\"remind\",\"description\":\"Напоминания о смене\"},"
+        "{\"command\":\"help\",\"description\":\"Что умеет бот\"}]}";
+    char url[512];
+    snprintf(url, sizeof(url), "https://api.telegram.org/bot%s/setMyCommands", bot_token);
+    return http_post_json(url, json);
+}
+
 int telegram_set_menu_button(const char *bot_token, const char *miniapp_url) {
     if (!bot_token || !*bot_token) return -1;
     if (!miniapp_url || !*miniapp_url) return -1;
