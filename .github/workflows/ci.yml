@@ -1,0 +1,96 @@
+name: CI
+
+# Две независимые проверки на каждый push и pull request:
+#   docker-build — та самая сборка, что делает Render (gcc:14, -Wall -Wextra -Werror);
+#   tests        — юнит-тесты и сценарии на хосте (gcc из ubuntu-latest).
+# Docker-сборка главная: локальный clang на macOS прощает предупреждения,
+# которые gcc 14 с -Werror превращает в ошибку сборки образа.
+
+on:
+  push:
+  pull_request:
+
+# Новый пуш в ту же ветку отменяет предыдущий прогон: незачем ждать
+# устаревшую сборку образа.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  docker-build:
+    name: docker-build (gcc:14, -Werror)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Версия Docker
+        run: docker version
+
+      - name: Сборка образа (Dockerfile)
+        run: docker build --progress=plain -t sheets-server-c:ci .
+
+      - name: Проверка содержимого образа
+        # Проверяем, что бинарник исполняемый, статика Mini App на месте,
+        # libcurl4 подлинкован, а пакет `curl` (CLI) из образа убран.
+        run: |
+          docker run --rm --entrypoint sh sheets-server-c:ci -c '
+            set -e
+            test -x /app/server_app
+            test -f /app/web/index.html
+            ldd /app/server_app | grep -q libcurl
+            if command -v curl >/dev/null 2>&1; then
+              echo "curl не должен ставиться в финальный образ" >&2
+              exit 1
+            fi
+            echo "образ в порядке"
+          '
+
+      - name: "Смоук: бинарник запускается без окружения"
+        # Без env-переменных приложение обязано дойти до config_validate()
+        # и завершиться с кодом 1 и внятным сообщением. Значит, динамический
+        # линкер нашёл libcurl в финальном слое (иначе было бы 127).
+        run: |
+          set +e
+          out=$(docker run --rm sheets-server-c:ci 2>&1)
+          code=$?
+          echo "$out"
+          echo "exit_code=$code"
+          test "$code" -eq 1
+          echo "$out" | grep -q "Required env vars missing"
+
+  tests:
+    name: tests (ubuntu-latest, gcc)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Зависимости (libcurl, openssl для ключа в tests/run.sh)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev openssl ca-certificates
+
+      - name: Версия компилятора
+        run: gcc --version
+
+      - name: Юнит-тесты и сценарии
+        run: make test-supabase test-core test-reminders test-bot test-http
+
+      - name: Юнит-тест проверки секретов (если таргет уже есть)
+        # `make test-auth` появляется вместе с модулем server/auth;
+        # до его влития шаг просто пропускается и не ломает CI.
+        run: |
+          if grep -q '^test-auth:' Makefile; then
+            make test-auth
+          else
+            echo "make test-auth пока нет — пропускаю"
+          fi
+
+      - name: Сценарий заполнения Time tracking (tests/run.sh)
+        run: bash tests/run.sh

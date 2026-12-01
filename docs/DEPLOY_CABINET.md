@@ -12,6 +12,16 @@
 
 Изменения уже влиты в ветку `main` и запушены на GitHub.
 
+Данные для ответа берутся без запроса к Google на каждый тап: `/api/cabinet`
+читает файловый индекс кабинетов (`mcol`, до 5 минут) или таблицу `schedule`
+в Supabase, а сами листы Google обходятся фоновым циклом **раз в час**
+(`GOOGLE_SYNC_TTL = 3600` в `src/app/config.h`) и только в рабочее окно
+07:00–21:00.
+
+Изменения перед попаданием в `main` проверяет CI
+(`.github/workflows/ci.yml`): сборка Docker-образа (`gcc:14` с `-Werror`) и
+юнит-тесты — см. раздел «CI» ниже.
+
 ---
 
 ## Шаг 1. Убедиться, что сервер на Render обновлён
@@ -78,7 +88,24 @@
 | `src/web/api_schedule.c` | HTTP-обработчик `/api/cabinet` (пишет ответ в сокет) |
 | `src/app/schedule_service.c` | Коллеги из БД и из индексного файла |
 | `src/domain/schedule.c` | Список коллег и его печать в JSON (чистые функции) |
+| `src/server/router.c` | Маршрутизация: `/api/cabinet` -> `web/api_schedule.c` |
+| `src/server/http_request.c` | Разбор запроса: таймаут сокета, `Content-Length`, тело |
+| `src/server/auth.c` | Проверка секретов: подпись `/webhook`, `DIAG_TOKEN` для `/diag*` |
 | `web/js/calendar.js`, `web/js/api.js` | Фронтенд Mini App (тап по кабинету -> диалог коллег) |
 | `docs/DEPLOY_CABINET.md` | Эта инструкция |
 
 Полная карта модулей — в `ARCHITECTURE.md`.
+
+---
+
+## CI
+
+`.github/workflows/ci.yml` работает на каждый push и pull request:
+
+| Job | Что проверяет |
+|-----|---------------|
+| `docker-build` | `docker build .` — та же сборка `gcc:14` с `-O2 -Wall -Wextra -Werror`, что и на Render: предупреждение gcc = упавшая сборка |
+| `tests` | `make test-supabase test-core test-reminders test-bot test-http` и `bash tests/run.sh` на ubuntu-latest |
+
+Перед редеплоем на Render проверьте, что оба job-а зелёные — иначе сборка
+образа упадёт уже на стороне Render, а старый контейнер останется жить.
