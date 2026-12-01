@@ -88,10 +88,11 @@ static void row_open(StrBuf *sb) { sbuf_append(sb, "| "); }
 static void row_sep(StrBuf *sb) { sbuf_append(sb, " | "); }
 static void row_close(StrBuf *sb) { sbuf_append(sb, " |\n"); }
 
-/* «1:12» либо «·», если смены в этот день нет. */
-static void cab_cell(StrBuf *sb, int shift_no, const char *cabinet) {
+/* «1:К1.1»; если смены в этот день нет — «2:·» (when_no=1) либо просто «·». */
+static void cab_cell(StrBuf *sb, int shift_no, const char *cabinet, int when_no) {
     char buf[64];
     if (cabinet && *cabinet) snprintf(buf, sizeof(buf), "%d:%s", shift_no, cabinet);
+    else if (when_no) snprintf(buf, sizeof(buf), "%d:·", shift_no);
     else snprintf(buf, sizeof(buf), "·");
     cell(sb, buf, SCHED_VIEW_CAB_W);
 }
@@ -130,6 +131,11 @@ int sched_week_table(const char *title, int week,
     row_close(&sb);
     border(&sb);
 
+    /* Если в месяце есть вторая смена, в день со сменой печатаем ОБЕ строки:
+       иначе непонятно, то ли вечерней смены нет, то ли строка потерялась.
+       Полностью пустой день остаётся одной строкой. */
+    int two_shifts = (rows[1].cells != NULL);
+
     for (int day = first; day <= last; day++) {
         /* 0 = понедельник: weekday_of_first — это 1..7, поэтому сначала
            вычитаем единицу, иначе «1 октября (чт)» подписывался как «пт» */
@@ -150,22 +156,23 @@ int sched_week_table(const char *title, int week,
             row_open(&sb);
             cell(&sb, day_name, SCHED_VIEW_DAY_W);
             row_sep(&sb);
-            cab_cell(&sb, 1, "");
+            cab_cell(&sb, 1, "", 0);
             row_sep(&sb);
             cell(&sb, "—", SCHED_VIEW_KTO_W);
             row_close(&sb);
             continue;
         }
+
+        int lines = two_shifts ? 2 : 1;
         int first_row = 1;
-        for (int s = 0; s < 2; s++) {
+        for (int s = 0; s < lines; s++) {
             const SchedShiftRow *r = &rows[s];
             const char *cab = (r->cells && day - 1 < r->ncells) ? r->cells[day - 1] : "";
             const char *mate = (r->mates && day - 1 < r->nmates) ? r->mates[day - 1] : "";
-            if (!has[s]) continue;
             row_open(&sb);
             cell(&sb, first_row ? day_name : "", SCHED_VIEW_DAY_W);
             row_sep(&sb);
-            cab_cell(&sb, s + 1, cab);
+            cab_cell(&sb, s + 1, cab, two_shifts);
             row_sep(&sb);
             cell(&sb, (mate && *mate) ? mate : "—", SCHED_VIEW_KTO_W);
             row_close(&sb);
@@ -173,7 +180,7 @@ int sched_week_table(const char *title, int week,
         }
     }
     border(&sb);
-    sbuf_append(&sb, "1:каб / 2:каб — смена; * — сегодня");
+    sbuf_append(&sb, "1:каб / 2:каб — смена, · — смены нет, * — сегодня");
 
     if (weeks_out) *weeks_out = weeks;
 
