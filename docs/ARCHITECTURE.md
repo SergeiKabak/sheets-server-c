@@ -79,10 +79,17 @@ src/
 | `web/static_files` | раздача `web/` с ETag и Cache-Control |
 | `web/api_schedule` | `/api/months`, `/api/month`, `/api/cabinet` |
 | `web/api_tracking` | `/api/tracking/*`, `/diag/tracking*` |
-| `web/diag` | `/diag`, `/diag/cabinet`, `/diag/supabase` |
+| `web/diag` | `/diag`, `/diag/cabinet`, `/diag/supabase` (доступ — по `DIAG_TOKEN`, см. `server/auth`) |
 | `server/http_server` | сокет, приём запроса, fork на соединение |
 | `server/http_request` | разбор запроса: таймауты сокета (10 с), Content-Length, тело |
+| `server/auth` | проверка секретов: `X-Telegram-Bot-Api-Secret-Token` у `/webhook`, `DIAG_TOKEN` у `/diag*`; сравнение за постоянное время |
 | `server/router` | таблица маршрутов |
+
+> Контур безопасности (`server/auth`, переменные `WEBHOOK_SECRET` /
+> `DIAG_TOKEN`, `docs/SECURITY.md`) вливается отдельной веткой вместе
+> с модулем `src/server/auth.c`. Пока его нет в дереве, переменные не
+> читаются, `/webhook` не проверяет подпись, а `/diag*` открыт —
+> ветка CI сама по себе защиту не даёт и без security в релиз не идёт.
 
 ## Поток графика смен
 
@@ -135,5 +142,22 @@ HTTP-код и JSON с текстом ошибки.
 |---------|---------------|
 | `make test-core` | чистое ядро: даты, смены, JSON, URL, лист, отметки (без сети) |
 | `make test-supabase` | буфер Supabase и разборы из слоя domain |
+| `make test-reminders` | планы напоминаний (чистая логика) |
+| `make test-bot` | маршрутизация сообщений бота (Telegram подменён) |
+| `make test-http` | разбор HTTP-запроса: таймаут сокета, `Content-Length`, тело |
 | `make test` | сценарии учёта времени с подменённым HTTP-слоем |
 | `make test-js` | логика Mini App (jsdom) |
+
+## CI
+
+`.github/workflows/ci.yml` работает на push и pull_request и повторяет ровно то,
+что делает деплой, — важно потому, что сборка локальна (clang на macOS) и в
+Docker (`gcc:14`) ведут себя по-разному:
+
+| Job | Что проверяет |
+|-----|---------------|
+| `docker-build` | `docker build .` тем самым `Dockerfile` (`gcc:14`, `-O2 -Wall -Wextra -Werror`, `-s`) — предупреждение, которое clang пропускает, здесь становится ошибкой |
+| `tests` | `libcurl4-openssl-dev` на ubuntu-latest, затем `make test-supabase test-core test-reminders test-bot test-http` и `bash tests/run.sh` |
+
+Правило: если `make build` прошёл на macOS, а CI упал — виноват компилятор (gcc),
+а не код; фикс проверяется тем же `docker-build`.

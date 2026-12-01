@@ -31,10 +31,49 @@ make build      # бинарник server_app (исходники в src/)
 make run        # сборка + запуск с подгрузкой .env
 ```
 
-Переменные окружения (минимум): `BOT_TOKEN`, `SPREADSHEET_ID`,
-`GOOGLE_API_KEY`, `FROM_COL`, `TO_COL`, `SEARCH_NAME`, `MINIAPP_URL`, `PORT`.
-Для учёта времени: `TRACKING_SHEET_ID`, `GOOGLE_SERVICE_ACCOUNT_JSON`,
-`HOURLY_RATE`. Для Supabase: `SUPABASE_URL`, `SUPABASE_SECRET_KEY`.
+## Переменные окружения
+
+Обязательный минимум: `BOT_TOKEN`, `SPREADSHEET_ID`, `GOOGLE_API_KEY`,
+`FROM_COL`, `TO_COL`, `SEARCH_NAME`, `MINIAPP_URL`, `PORT`.
+
+| Переменная | Зачем |
+|------------|-------|
+| `BOT_TOKEN` | токен Telegram-бота (webhook и отправка сообщений) |
+| `SPREADSHEET_ID`, `FROM_COL`, `TO_COL`, `SEARCH_NAME` | какую таблицу читать и чью строку считать своей |
+| `GOOGLE_API_KEY` | чтение листов графика |
+| `MINIAPP_URL`, `PORT` | адрес Mini App для кнопки меню и порт HTTP-сервера |
+| `TRACKING_SHEET_ID` | лист «Time tracking» — архив отметок |
+| `GOOGLE_SERVICE_ACCOUNT_JSON` | JSON-ключ Service Account (запись в Google) |
+| `HOURLY_RATE` | ставка по умолчанию, если для месяца нет ставки в `month_rates` |
+| `SUPABASE_URL`, `SUPABASE_SECRET_KEY` | БД — первоисточник учёта времени и буфер графика |
+| `WEBHOOK_SECRET` | секрет подписи Telegram webhook (проверяется на `/webhook`) |
+| `DIAG_TOKEN` | токен доступа к `/diag*` (без него диагностика не отдаётся наружу) |
+
+Служебные (обычно задавать не нужно): `SUPABASE_SYNC=0` — выключить буфер БД,
+`TZ_OFFSET_SECONDS` — смещение локального времени, `WEB_DIR` — каталог статики,
+`GOOGLE_API_BASE` / `GOOGLE_DRIVE_BASE` — подмена адресов Google в тестах.
+
+Плюс алиасы и внутренние переопределения: `SUPABASE_SERVICE_ROLE_KEY`
+(фоллбэк, если не задан `SUPABASE_SECRET_KEY`), `TRACKING_SHARE_EMAIL`
+(на этот адрес шарится созданный лист «Time tracking»; виден в `/diag/tracking`),
+`TRACKING_SHEET_TITLE` (имя листа, по умолчанию `Time tracking`),
+`HEARTBEAT_PATH` (файл метки живости), `TRK_TOKEN_CACHE` (файл кэша токена
+Service Account), `RENDER_GIT_BRANCH` / `RENDER_GIT_COMMIT` (что показывает
+`/version`).
+
+`WEBHOOK_SECRET` и `DIAG_TOKEN` — часть контура безопасности, подробности и
+порядок настройки в **[docs/SECURITY.md](docs/SECURITY.md)**. Работают они
+только вместе с модулем проверки секретов (`src/server/auth.c`): модуль и
+документ вливаются одной веткой. Пока модуля нет в сборке, сервер эти
+переменные **не читает**, а `/diag*` отвечает без проверки токена — не
+считайте их защитой, пока `src/server/auth.c` не появился в дереве.
+
+Эти переменные код **не читает**, задавать их не нужно:
+`PASSWORD`, `SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_JWKS_URL`, `HOST_NAME`
+(остались от ранних версий и внешних инструкций). `EMPLOYEE_MAP` и
+`EMPLOYEE_RATES` тоже больше не используются: состав сотрудников берётся из
+`SEARCH_NAME` и таблицы `schedule`, ставки — из `month_rates`/`HOURLY_RATE`.
+
 Подробно — в `docs/TIME_TRACKING_SETUP.md` и `Dockerfile`.
 
 ## Тесты
@@ -42,9 +81,28 @@ make run        # сборка + запуск с подгрузкой .env
 ```bash
 make test-core       # чистое ядро: даты, смены, JSON, лист (без сети)
 make test-supabase   # буфер Supabase и разборы domain-слоя (офлайн)
+make test-reminders  # планы напоминаний (чистая логика)
+make test-bot        # маршрутизация сообщений бота (Telegram подменён)
+make test-http       # разбор HTTP-запроса: таймаут сокета, Content-Length, тело
 make test            # сценарии учёта времени с подменённым HTTP-слоем
 make test-js         # логика Mini App (нужен jsdom)
 ```
+
+## CI
+
+`.github/workflows/ci.yml` на каждый push и pull request делает две вещи:
+
+- **docker-build** — `docker build .`, то есть ровно та сборка, что и на Render:
+  `gcc:14` с `-O2 -Wall -Wextra -Werror`. Главная проверка: локальный clang
+  на macOS прощает предупреждения, которые gcc 14 с `-Werror` превращает
+  в падение сборки образа;
+- **tests** — `libcurl4-openssl-dev` на ubuntu-latest, затем `make test-supabase
+  test-core test-reminders test-bot test-http`, `bash tests/run.sh`
+  и `make test-js` (ставит `jsdom` через `npm i --no-save`, ловит регрессии
+  логики Mini App).
+
+Локально те же проверки: `make build` и перечисленные таргеты `make`
+(`make test-js` требует node и jsdom).
 
 ## Структура кода
 
@@ -75,4 +133,11 @@ src/main.c  composition root
 ## Деплой
 
 Docker на Render: `Dockerfile` собирает `server_app` из `src/` и кладёт
-статику Mini App из `web/`. Проверка задеплоенного коммита — `GET /version`.
+статику Mini App из `web/`. Перед деплоем убедитесь, что CI зелёный:
+сборка образа на Render повторит `docker-build` из workflow.
+Проверка задеплоенного коммита — `GET /version`.
+
+Бинарник в образе собирается с `-s` (символы удалены) — образ меньше, но
+стек-трейсы падений на Render будут без имён функций и номеров строк.
+Локальный `make build` собирает без `-s`: для разбора падения воспроизведите
+его локально или соберите образ, убрав `-s` из `RUN gcc ...` в `Dockerfile`.

@@ -3,7 +3,18 @@
 .gitignore
 .env
 *.md
+
+# CI и локальные worktree — в образ не нужны
+.github
+.wt
+docs/
+supabase/
+tests/
+node_modules/
+
+# Скомпилированные бинарники и мусор сборки
 server
+server_app
 server_mac
 test_popen
 test_popen.c
