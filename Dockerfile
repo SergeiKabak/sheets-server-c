@@ -50,8 +50,8 @@ COPY --from=builder /build/web ./web
 # Для Supabase: SUPABASE_URL, SUPABASE_SECRET_KEY (фоллбэк — SUPABASE_SERVICE_ROLE_KEY).
 # Безопасность (см. docs/SECURITY.md): WEBHOOK_SECRET — секрет Telegram webhook
 #   (заголовок с подписью), DIAG_TOKEN — токен доступа к /diag*.
-#   Переменные работают только с модулем проверки секретов src/server/auth.c:
-#   в сборке без него они не читаются, а /diag* открыт.
+#   Проверка (src/server/auth.c) в сборке: при заданных переменных подпись
+#   и токен проверяются, без них поведение прежнее (/diag* открыт).
 
 EXPOSE 8080
 

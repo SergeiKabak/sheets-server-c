@@ -517,21 +517,34 @@ int tracking_cache_refresh(TrackingService *svc, const char *const *months, int 
     if (ntab > 0 && sb_enabled()) {
         int bst = 0;
         char *bulk = sb_time_entries_months(tabptr, ntab, &bst);
-        if (bulk && bst >= 200 && bst <= 299) {
+        const char *why = NULL;   /* почему bulk не принят (для одного лога) */
+        if (!bulk) {
+            why = "запрос не ушёл";          /* сеть/таймаут — статуса нет */
+        } else if (bst < 200 || bst > 299) {
+            why = "ошибка HTTP";
+        } else {
             rows = cJSON_Parse(bulk);
             if (rows && !cJSON_IsArray(rows)) { cJSON_Delete(rows); rows = NULL; }
-            /* 31 день × TRACKING_MAX_MONTHS — верхняя граница честного ответа:
-               больше строк значит, что сервер урезал выборку (max-rows) и
-               часть месяцев в ответе отсутствует/неполна. */
-            if (rows && cJSON_GetArraySize(rows) > TRACKING_MAX_MONTHS * 31) {
-                trk_log("bulk time_entries: %d строк — ответ урезан, по одному месяцу",
-                        cJSON_GetArraySize(rows));
+            if (!rows) {
+                why = "ответ не разобран";
+            } else if (cJSON_GetArraySize(rows) > TRACKING_MAX_MONTHS * 31) {
+                /* 31 день × TRACKING_MAX_MONTHS — верхняя граница честного
+                   ответа: больше строк значит, что сервер урезал выборку
+                   (max-rows) и часть месяцев в ответе отсутствует/неполна. */
+                why = "ответ урезан";
                 cJSON_Delete(rows);
                 rows = NULL;
             }
         }
-        if (!rows)
-            trk_log("bulk time_entries: HTTP %d, обновляем по одному месяцу", bst);
+        if (why) {
+            /* Одна строка на событие: причина + HTTP-статус (последний
+               печатаем только если запрос действительно был). */
+            if (bulk)
+                trk_log("bulk time_entries: HTTP %d — %s, обновляем по одному месяцу",
+                        bst, why);
+            else
+                trk_log("bulk time_entries: %s, обновляем по одному месяцу", why);
+        }
         free(bulk);
     }
 

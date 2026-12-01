@@ -47,7 +47,7 @@ make run        # сборка + запуск с подгрузкой .env
 | `HOURLY_RATE` | ставка по умолчанию, если для месяца нет ставки в `month_rates` |
 | `SUPABASE_URL`, `SUPABASE_SECRET_KEY` | БД — первоисточник учёта времени и буфер графика |
 | `WEBHOOK_SECRET` | секрет подписи Telegram webhook (проверяется на `/webhook`) |
-| `DIAG_TOKEN` | токен доступа к `/diag*` (без него диагностика не отдаётся наружу) |
+| `DIAG_TOKEN` | токен доступа к `/diag*`; если не задан — `/diag*` публичен (поведение прежнее) |
 
 Служебные (обычно задавать не нужно): `SUPABASE_SYNC=0` — выключить буфер БД,
 `TZ_OFFSET_SECONDS` — смещение локального времени, `WEB_DIR` — каталог статики,
@@ -58,15 +58,16 @@ make run        # сборка + запуск с подгрузкой .env
 (на этот адрес шарится созданный лист «Time tracking»; виден в `/diag/tracking`),
 `TRACKING_SHEET_TITLE` (имя листа, по умолчанию `Time tracking`),
 `HEARTBEAT_PATH` (файл метки живости), `TRK_TOKEN_CACHE` (файл кэша токена
-Service Account), `RENDER_GIT_BRANCH` / `RENDER_GIT_COMMIT` (что показывает
-`/version`).
+Service Account), `TRK_RATE_DIR` (каталог кэша ставок месяца
+`trk_rate_<tab>`, по умолчанию `/tmp`; нужен для изоляции тестов),
+`RENDER_GIT_BRANCH` / `RENDER_GIT_COMMIT` (что показывает `/version`).
 
 `WEBHOOK_SECRET` и `DIAG_TOKEN` — часть контура безопасности, подробности и
-порядок настройки в **[docs/SECURITY.md](docs/SECURITY.md)**. Работают они
-только вместе с модулем проверки секретов (`src/server/auth.c`): модуль и
-документ вливаются одной веткой. Пока модуля нет в сборке, сервер эти
-переменные **не читает**, а `/diag*` отвечает без проверки токена — не
-считайте их защитой, пока `src/server/auth.c` не появился в дереве.
+порядок настройки в **[docs/SECURITY.md](docs/SECURITY.md)**. Модуль проверки
+секретов (`src/server/auth.c`) в сборке: при заданных `WEBHOOK_SECRET` /
+`DIAG_TOKEN` подпись `/webhook` и токен `/diag*` проверяются. Если переменные
+не заданы, поведение прежнее (подпись не проверяется, `/diag*` открыт) —
+таблица и порядок включения в `docs/SECURITY.md`.
 
 Эти переменные код **не читает**, задавать их не нужно:
 `PASSWORD`, `SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_JWKS_URL`, `HOST_NAME`
@@ -84,7 +85,11 @@ make test-supabase   # буфер Supabase и разборы domain-слоя (о
 make test-reminders  # планы напоминаний (чистая логика)
 make test-bot        # маршрутизация сообщений бота (Telegram подменён)
 make test-http       # разбор HTTP-запроса: таймаут сокета, Content-Length, тело
-make test            # сценарии учёта времени с подменённым HTTP-слоем
+make test-auth       # секреты запроса: подпись webhook, токен /diag, 413
+make test-backoff    # надёжность фона: backoff Google, «ошибка != пусто»,
+                     # повтор Telegram, маркер суточного блока
+make test            # полный C-агрегат: test-auth test-backoff test-reminders
+                     # test-bot test-http + bash tests/run.sh
 make test-js         # логика Mini App (нужен jsdom)
 ```
 
@@ -97,9 +102,9 @@ make test-js         # логика Mini App (нужен jsdom)
   на macOS прощает предупреждения, которые gcc 14 с `-Werror` превращает
   в падение сборки образа;
 - **tests** — `libcurl4-openssl-dev` на ubuntu-latest, затем `make test-supabase
-  test-core test-reminders test-bot test-http`, `bash tests/run.sh`
-  и `make test-js` (ставит `jsdom` через `npm i --no-save`, ловит регрессии
-  логики Mini App).
+  test-core test-auth test-backoff test-reminders test-bot test-http`,
+  `bash tests/run.sh` и `make test-js` (ставит `jsdom` через `npm i --no-save`,
+  ловит регрессии логики Mini App).
 
 Локально те же проверки: `make build` и перечисленные таргеты `make`
 (`make test-js` требует node и jsdom).

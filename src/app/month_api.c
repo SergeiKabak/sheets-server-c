@@ -140,18 +140,13 @@ int month_api_month_json(TrackingService *svc, const char *query,
        (tracking_days_json: кэш -> БД -> Google), а не отдаём "trk":null —
        иначе в Mini App пропадали бы часы/суммы прошлых месяцев. */
     char trk[16384];
-    const char *trk_src = NULL;
     int have_trk = (tracking_days_cached_json(svc, m->title, trk, sizeof(trk)) == 0);
-    if (have_trk) {
-        trk_src = "cache";
-    } else {
-        /* tracking_days_json_src: источник пишем в лог реальный (БД/Google),
-           а не «db» на любой успешный путь */
+    if (!have_trk) {
+        /* Источник (cache/db/google/google-skip) и время пишет сам
+           tracking_days_json_src строкой `[trk] days …` — отдельного лога
+           здесь не нужно: иначе на каждый промах кэша выходило две строки. */
         have_trk = (tracking_days_json_src(svc, m->title, trk, sizeof(trk),
-                                           &trk_src) == 200);
-        fprintf(stderr, "[cache] trk '%s' <- %s (%s)\n",
-                m->title, trk_src ? trk_src : "нет источника",
-                have_trk ? "ok" : "нет данных");
+                                           NULL) == 200);
     }
 
     /* Ответ графика: кэш готового ответа -> мгновенно, без HTTP к Supabase;

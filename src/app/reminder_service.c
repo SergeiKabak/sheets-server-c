@@ -26,22 +26,54 @@
  * Первый сбой после успехов виден сразу, дальше — не чаще раза в 15 минут. */
 #define REMINDER_DB_ERR_LOG_S 900
 
+/* Как часто писать в лог об отклонённом токене бота (секунды). */
+#define REMINDER_TOKEN_ERR_LOG_S 900
+
 /* Когда следующему разу спрашивать БД (0 — можно сразу). */
 static time_t flush_next_check = 0;
 
 /* Когда в прошлый раз писали в лог о сбое БД (для троттлинга). */
 static time_t due_err_logged = 0;
 
-/* Постоянная ошибка Bot API: 4xx кроме 429 (403 «bot was blocked by the
- * user», 400 «chat not found», 401 на отозванный токен). Повторять и
- * оставлять sent=false бессмысленно: sb_reminder_due берёт самые старые
+/* Когда в прошлый раз писали в лог об отклонённом токене (троттлинг). */
+static time_t token_err_logged = 0;
+
+/* Постоянная ошибка Bot API: 4xx кроме 429 и 401 (403 «bot was blocked by the
+ * user», 400 «chat not found»). Повторять и оставлять sent=false
+ * бессмысленно: sb_reminder_due берёт самые старые
  * неотправленные (sent=eq.false, order=remind_at.asc, limit=20), поэтому
  * один заблокировавший бота чат забивает батч навсегда — напоминания встают
  * у ВСЕХ чатов, по каждой такой строке каждый тик уходят два POST, а
  * purge_sent (только sent=true) её никогда не удалит. Поэтому считаем такие
- * напоминания снятыми: они попадут в журнал отправленных и будут вычишены. */
+ * напоминания снятыми: они попадут в журнал отправленных и будут вычишены.
+ *
+ * 401 — исключение: это не свойство чата, а ошибка конфигурации (опечатка
+ * в BOT_TOKEN, отозванный токен). Снимать по нему всю пачку значит терять
+ * дневные напоминания при каждом деплое с опечаткой: токен исправят, а
+ * сообщения уже помечены sent. Поэтому 401 — временная ошибка: строки
+ * остаются в due и уходят после исправления токена (пока токен плох,
+ * отправка и так не идёт); в лог — троттлингом, см. log_token_rejected. */
 static int tg_permanent(int st) {
-    return st >= 400 && st <= 499 && st != 429;
+    return st >= 400 && st <= 499 && st != 429 && st != 401;
+}
+
+/* Одна строка на пачку про отклонённый токен, не чаще раза в
+ * REMINDER_TOKEN_ERR_LOG_S: иначе каждая из 20 строк батча писала бы свою
+ * строку на каждый тик (тик — раз в минуту). */
+static void log_token_rejected(int st) {
+    time_t now = time(NULL);
+    if (!token_err_logged || now - token_err_logged >= REMINDER_TOKEN_ERR_LOG_S) {
+        fprintf(stderr,
+                "[remind] HTTP %d — токен бота отклонён, проверьте BOT_TOKEN;"
+                " напоминания не снимаются, повтор на следующем тике\n", st);
+        token_err_logged = now;
+    }
+}
+
+/* Лог неудачной отправки одного напоминания: 401 — про токен, а не про чат. */
+static void log_send_failed(long long id, long long chat, int st) {
+    if (st == 401) { log_token_rejected(st); return; }
+    fprintf(stderr, "[remind] send id=%lld chat=%lld -> HTTP %d\n", id, chat, st);
 }
 
 void reminders_wake(void) { flush_next_check = 0; }
@@ -264,12 +296,12 @@ int reminders_flush(const AppConfig *cfg, const TrackingService *svc) {
             int st = telegram_send_text_markup(cfg->bot_token, list[i].chat_id,
                                                list[i].text, TRACK_INLINE_JSON);
             if (st < 200 || st > 299) {
-                /* Временный сбой (сеть/429/5xx): не помечаем sent — строка
-                   уйдёт на следующем тике (внутри telegram_send_text_markup
-                   уже была одна повторная попытка). Постоянный 4xx
-                   (403/400/401) — снимаем, иначе батч встанет навсегда. */
-                fprintf(stderr, "[remind] send id=%lld chat=%lld -> HTTP %d\n",
-                        list[i].id, list[i].chat_id, st);
+                /* Временный сбой (сеть/429/5xx/401): не помечаем sent —
+                   строка уйдёт на следующем тике (внутри
+                   telegram_send_text_markup уже была одна повторная попытка).
+                   Постоянный 4xx (403/400) — снимаем, иначе батч встанет
+                   навсегда. */
+                log_send_failed(list[i].id, list[i].chat_id, st);
                 if (tg_permanent(st)) {
                     fprintf(stderr,
                             "[remind] снято id=%lld: постоянная ошибка HTTP %d\n",
@@ -285,13 +317,12 @@ int reminders_flush(const AppConfig *cfg, const TrackingService *svc) {
 
         int st = telegram_send_text(cfg->bot_token, list[i].chat_id, list[i].text);
         if (st < 200 || st > 299) {
-            /* Временный сбой (сеть/429/5xx): не помечаем отправленным — строка
-               уйдёт на следующем тике (раньше одно 502 теряло напоминание
-               навсегда). Постоянный 4xx (403 «bot was blocked», 400 «chat not
-               found») — снимаем: повтор не поможет, а строка заняла бы место
-               в батче due до бесконечности. */
-            fprintf(stderr, "[remind] send id=%lld chat=%lld -> HTTP %d\n",
-                    list[i].id, list[i].chat_id, st);
+            /* Временный сбой (сеть/429/5xx/401): не помечаем отправленным —
+               строка уйдёт на следующем тике (раньше одно 502 теряло
+               напоминание навсегда). Постоянный 4xx (403 «bot was blocked»,
+               400 «chat not found») — снимаем: повтор не поможет, а строка
+               заняла бы место в батче due до бесконечности. */
+            log_send_failed(list[i].id, list[i].chat_id, st);
             if (tg_permanent(st)) {
                 fprintf(stderr, "[remind] снято id=%lld: постоянная ошибка HTTP %d\n",
                         list[i].id, st);

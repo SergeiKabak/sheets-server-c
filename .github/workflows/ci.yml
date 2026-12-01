@@ -87,7 +87,11 @@ jobs:
         run: gcc --version
 
       - name: Юнит-тесты и сценарии
-        run: make test-supabase test-core test-reminders test-bot test-http
+        # Список = все C-наборы, кроме чистого ядра/бэка (они всегда были
+        # в этом же шаге): test-auth — секреты запроса, test-backoff —
+        # надёжность фона и трафик. Новый набор без строки здесь на GitHub
+        # не выполняется никогда.
+        run: make test-supabase test-core test-auth test-backoff test-reminders test-bot test-http
 
       - name: Тесты Mini App (node + jsdom)
         # Логика web/js проверяется без сборки: тест читает web/index.html
@@ -97,16 +101,6 @@ jobs:
           node --version
           npm i --no-save --no-audit --no-fund jsdom
           make test-js
-
-      - name: Юнит-тест проверки секретов (если таргет уже есть)
-        # `make test-auth` появляется вместе с модулем server/auth;
-        # до его влития шаг просто пропускается и не ломает CI.
-        run: |
-          if grep -q '^test-auth:' Makefile; then
-            make test-auth
-          else
-            echo "make test-auth пока нет — пропускаю"
-          fi
 
       - name: Сценарий заполнения Time tracking (tests/run.sh)
         run: bash tests/run.sh

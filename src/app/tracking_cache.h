@@ -6,6 +6,11 @@
  *   /tmp/gdirty_<tab>        — флаг «месяц ждёт выгрузки в Google»
  *   /tmp/trk_rate_<tab>      — ставка месяца (TTL 600 с, SB_RATE_TTL;
  *                             пишется в src/infra/supabase.c)
+ *   /tmp/trk_gfb_<tab>       — маркер «Google недавно ответил ошибкой»:
+ *                             фоллбэк в /api/month не повторяется раньше
+ *                             TRK_GOOGLE_FAIL_TTL (120 с); на это время
+ *                             ответ отдаётся без отметок (src/app/
+ *                             tracking_service.c)
  */
 #ifndef SHEETS_APP_TRACKING_CACHE_H
 #define SHEETS_APP_TRACKING_CACHE_H

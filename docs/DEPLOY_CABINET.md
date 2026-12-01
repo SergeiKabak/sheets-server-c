@@ -90,13 +90,13 @@
 | `src/domain/schedule.c` | Список коллег и его печать в JSON (чистые функции) |
 | `src/server/router.c` | Маршрутизация: `/api/cabinet` -> `web/api_schedule.c` |
 | `src/server/http_request.c` | Разбор запроса: таймаут сокета, `Content-Length`, тело |
-| `src/server/auth.c` | Проверка секретов: подпись `/webhook`, `DIAG_TOKEN` для `/diag*` (вливается вместе с контуром безопасности) |
+| `src/server/auth.c` | Проверка секретов: подпись `/webhook`, `DIAG_TOKEN` для `/diag*` |
 | `web/js/calendar.js`, `web/js/api.js` | Фронтенд Mini App (тап по кабинету -> диалог коллег) |
 | `docs/DEPLOY_CABINET.md` | Эта инструкция |
 
-> `src/server/auth.c` может отсутствовать в текущем дереве: он приезжает
-> веткой security. До этого `/diag*` открыт — не полагайтесь на
-> `DIAG_TOKEN`/`WEBHOOK_SECRET` (подробности в `README.md`).
+> `src/server/auth.c` в сборке: при заданных `DIAG_TOKEN`/`WEBHOOK_SECRET`
+> `/diag*` и `/webhook` проверяют токен и подпись; если переменные не заданы,
+> поведение прежнее (`/diag*` открыт) — подробности в `docs/SECURITY.md`.
 
 Полная карта модулей — в `ARCHITECTURE.md`.
 
@@ -109,7 +109,7 @@
 | Job | Что проверяет |
 |-----|---------------|
 | `docker-build` | `docker build .` — та же сборка `gcc:14` с `-O2 -Wall -Wextra -Werror`, что и на Render: предупреждение gcc = упавшая сборка |
-| `tests` | `make test-supabase test-core test-reminders test-bot test-http` и `bash tests/run.sh` на ubuntu-latest |
+| `tests` | `make test-supabase test-core test-auth test-backoff test-reminders test-bot test-http`, `bash tests/run.sh` и `make test-js` на ubuntu-latest |
 
 Перед редеплоем на Render проверьте, что оба job-а зелёные — иначе сборка
 образа упадёт уже на стороне Render, а старый контейнер останется жить.

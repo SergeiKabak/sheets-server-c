@@ -86,10 +86,10 @@ src/
 | `server/router` | таблица маршрутов |
 
 > Контур безопасности (`server/auth`, переменные `WEBHOOK_SECRET` /
-> `DIAG_TOKEN`, `docs/SECURITY.md`) вливается отдельной веткой вместе
-> с модулем `src/server/auth.c`. Пока его нет в дереве, переменные не
-> читаются, `/webhook` не проверяет подпись, а `/diag*` открыт —
-> ветка CI сама по себе защиту не даёт и без security в релиз не идёт.
+> `DIAG_TOKEN`, `docs/SECURITY.md`) в сборке: при заданных переменных
+> `/webhook` проверяет подпись, `/diag*` — токен. Если переменные не
+> заданы, поведение прежнее: подпись не проверяется, `/diag*` открыт
+> (в stderr одно предупреждение при старте).
 
 ## Поток графика смен
 
@@ -145,7 +145,9 @@ HTTP-код и JSON с текстом ошибки.
 | `make test-reminders` | планы напоминаний (чистая логика) |
 | `make test-bot` | маршрутизация сообщений бота (Telegram подменён) |
 | `make test-http` | разбор HTTP-запроса: таймаут сокета, `Content-Length`, тело |
-| `make test` | сценарии учёта времени с подменённым HTTP-слоем |
+| `make test-auth` | секреты запроса: подпись webhook, токен `/diag*`, 413 для большого тела |
+| `make test-backoff` | надёжность фона: backoff Google, «ошибка != пусто», повтор Telegram, маркер суточного блока |
+| `make test` | полный C-агрегат: `test-auth test-backoff test-reminders test-bot test-http` + `bash tests/run.sh` |
 | `make test-js` | логика Mini App (jsdom) |
 
 ## CI
@@ -157,7 +159,7 @@ Docker (`gcc:14`) ведут себя по-разному:
 | Job | Что проверяет |
 |-----|---------------|
 | `docker-build` | `docker build .` тем самым `Dockerfile` (`gcc:14`, `-O2 -Wall -Wextra -Werror`, `-s`) — предупреждение, которое clang пропускает, здесь становится ошибкой |
-| `tests` | `libcurl4-openssl-dev` на ubuntu-latest, затем `make test-supabase test-core test-reminders test-bot test-http` и `bash tests/run.sh` |
+| `tests` | `libcurl4-openssl-dev` на ubuntu-latest, затем `make test-supabase test-core test-auth test-backoff test-reminders test-bot test-http`, `bash tests/run.sh` и `make test-js` |
 
 Правило: если `make build` прошёл на macOS, а CI упал — виноват компилятор (gcc),
 а не код; фикс проверяется тем же `docker-build`.

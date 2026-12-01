@@ -623,16 +623,19 @@ char *sb_time_entries_months(const char *const *tabs, int n, int *status) {
         if (!e) return NULL;
         int w = snprintf(list + pos, sizeof(list) - pos, "%s%s", k ? "," : "", e);
         free(e);
-        if (w <= 0) return NULL;
+        /* w >= остатка — строка усечена: месяц молча выпал бы из запроса. */
+        if (w <= 0 || (size_t)w >= sizeof(list) - pos) return NULL;
         pos += (size_t)w;
         k++;
     }
     if (k == 0) return NULL;
 
     char path[1400];
-    snprintf(path, sizeof(path),
-             "/time_entries?month=in.(%s)"
-             "&select=month,day,t_in,t_out,hours,amount&order=month,day", list);
+    int pn = snprintf(path, sizeof(path),
+                      "/time_entries?month=in.(%s)"
+                      "&select=month,day,t_in,t_out,hours,amount&order=month,day",
+                      list);
+    if (pn <= 0 || (size_t)pn >= sizeof(path)) return NULL;
     return sb_get(path, status);
 }
 
@@ -705,8 +708,9 @@ static int sb_rate_path(const char *tab, char *out, size_t cap) {
     if (!tab || !*tab || strlen(tab) > 16) return -1;
     for (const unsigned char *p = (const unsigned char *)tab; *p; p++)
         if (!isdigit(*p) && *p != '.') return -1;
-    snprintf(out, cap, "%s/trk_rate_%s", sb_rate_dir(), tab);
-    return 0;
+    int n = snprintf(out, cap, "%s/trk_rate_%s", sb_rate_dir(), tab);
+    /* Усечённый путь — это запись «не туда»: лучше честная ошибка. */
+    return (n > 0 && (size_t)n < cap) ? 0 : -1;
 }
 
 /* 0 — в кэше явная ставка (в *rate), 1 — в кэше «ставки нет»,
