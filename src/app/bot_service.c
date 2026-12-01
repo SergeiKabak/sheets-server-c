@@ -349,7 +349,7 @@ void bot_process_update(BotService *bot, const char *body) {
                        strstr(low, "/graph") || strstr(low, "/schedule")) {
                 /* График прямо в чате: сетка на неделю + кнопки навигации.
                    Reply-клавиатуру не пересылаем — она уже на экране. */
-                graph_show(bot, cid, NULL, 0, 0);
+                graph_show(bot, cid, NULL, -1, 0);   /* -1: неделя, где сегодня */
             } else {
                 send_text(bot, cid, HELP_MSG);
                 send_track_menu(bot, cid);

@@ -281,8 +281,6 @@ int graph_show(BotService *bot, long long chat_id, const char *tab,
 
     int weeks = sched_month_weeks(days, wd1);
     if (weeks < 1) weeks = 1;
-    if (week < 0) week = 0;
-    if (week >= weeks) week = weeks - 1;
 
     int today = 0;
     char date[32];
@@ -290,6 +288,13 @@ int graph_show(BotService *bot, long long chat_id, const char *tab,
     int dd = 0, dm = 0, dy = 0;
     if (date_parse(date, &dd, &dm, &dy) == 0 && dm == mon && dy == myear)
         today = dd;
+
+    /* week < 0 — «покажи ту неделю, где сегодня» (так открывается /график) */
+    if (week < 0) {
+        int slot = (today > 0) ? (today + wd1 - 2) : 0;
+        week = slot / 7;
+    }
+    if (week >= weeks) week = weeks - 1;
 
     const char *self = bot->cfg->search_name;
     char *cells1[GRAPH_DAYS] = { 0 }, *cells2[GRAPH_DAYS] = { 0 };

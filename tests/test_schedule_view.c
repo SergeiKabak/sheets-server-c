@@ -187,19 +187,34 @@ int main(void) {
     /* строка 0 — шапка, дальше по дню на смену */
     CHECK(cell_is(out, 0, 0, "День") && cell_is(out, 0, 1, "Каб") &&
           cell_is(out, 0, 2, "С кем"), "шапка: День / Каб / С кем");
-    CHECK(cell_is(out, 1, 0, "пт 1") && cell_is(out, 1, 1, "1:12") &&
+    CHECK(cell_is(out, 1, 0, "чт 1") && cell_is(out, 1, 1, "1:12") &&
           cell_is(out, 1, 2, "Иванова А."), "день 1: смена 1, каб 12, напарник");
-    CHECK(cell_is(out, 2, 0, "сб 2") && cell_is(out, 2, 1, "2:8") &&
+    CHECK(cell_is(out, 2, 0, "пт 2") && cell_is(out, 2, 1, "2:8") &&
           cell_is(out, 2, 2, "Кузнецов П."), "день 2: смена 2, каб 8, напарник");
-    CHECK(cell_is(out, 3, 0, "вс 3") && cell_is(out, 3, 1, "1:8") &&
+    CHECK(cell_is(out, 3, 0, "сб 3") && cell_is(out, 3, 1, "1:8") &&
           cell_is(out, 3, 2, "—"), "день 3: без напарника — прочерк");
-    CHECK(cell_is(out, 4, 0, "пн 4") && cell_is(out, 4, 1, "1:12"), "день 4");
+    CHECK(cell_is(out, 4, 0, "вс 4") && cell_is(out, 4, 1, "1:12"), "день 4");
+
+    /* ---------- дни недели совпадают с календарём ----------
+     * Регрессия: колонка подписывалась на день позже — «1 декабря 2026»
+     * (вторник) показывалось как «ср 1». Даты сверены с календарём. */
+    {
+        SchedShiftRow one[2];
+        memset(one, 0, sizeof(one));
+        rc = sched_week_table("Декабрь 2026", 0, one, 31, 2, 0, out, sizeof(out), NULL);
+        CHECK(rc == 0, "декабрь 2026 собран (1-е — вторник)");
+        CHECK(cell_is(out, 1, 0, "вт 1"), "1 декабря 2026 — вторник");
+        CHECK(cell_is(out, 2, 0, "ср 2"), "2 декабря 2026 — среда");
+        CHECK(cell_is(out, 3, 0, "чт 3"), "3 декабря 2026 — четверг");
+        CHECK(cell_is(out, 6, 0, "вс 6"), "6 декабря 2026 — воскресенье");
+        CHECK(table_lines_ok(out), "ширина не поехала");
+    }
 
     /* ---------- пометка «сегодня» и выходной ---------- */
     rc = sched_week_table("Октябрь 2026", 0, rows, 31, 4, 3, out, sizeof(out), NULL);
-    CHECK(rc == 0 && cell_is(out, 3, 0, "вс 3*"), "сегодняшний день помечен звёздочкой");
+    CHECK(rc == 0 && cell_is(out, 3, 0, "сб 3*"), "сегодняшний день помечен звёздочкой");
     rc = sched_week_table("Октябрь 2026", 1, rows, 31, 4, 0, out, sizeof(out), NULL);
-    CHECK(rc == 0 && cell_is(out, 1, 0, "вт 5") && cell_is(out, 1, 1, "·") &&
+    CHECK(rc == 0 && cell_is(out, 1, 0, "пн 5") && cell_is(out, 1, 1, "·") &&
           cell_is(out, 1, 2, "—"), "день без смен: «·» и прочерк");
 
     /* ---------- две смены в один день ---------- */
@@ -211,7 +226,7 @@ int main(void) {
     rc = sched_week_table("Октябрь 2026", 1, rows, 31, 4, 0, out, sizeof(out), NULL);
     CHECK(rc == 0, "неделя с двумя сменами собрана");
     CHECK(cell_is(out, 0, 0, "День"), "шапка на месте");
-    CHECK(cell_is(out, 1, 0, "вт 5") && cell_is(out, 1, 1, "1:12"), "5-е, смена 1");
+    CHECK(cell_is(out, 1, 0, "пн 5") && cell_is(out, 1, 1, "1:12"), "5-е, смена 1");
     CHECK(cell_is(out, 2, 0, "") && cell_is(out, 2, 1, "2:8"), "5-е, смена 2 — день не дублируется");
     CHECK(table_lines_ok(out), "две смены не ломают ширину");
 

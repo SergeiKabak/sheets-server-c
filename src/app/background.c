@@ -85,9 +85,23 @@ void background_run(AppContext *app) {
             last_google = time(NULL);
             sb_begin_cycle();   /* updated_at текущего цикла — ДО сбора строк */
 
-            FILE *idx = fopen(cabinet_index_path(), "w");
+            /* Индекс кабинетов пишем во временный файл и подменяем только
+               при непустом результате: fopen(..., "w") сразу обнулял бы
+               рабочий индекс, и после сбоя Google «с кем работаем» в графике
+               оставалось пустым до следующего удачного обхода. */
+            char idx_tmp[512];
+            snprintf(idx_tmp, sizeof(idx_tmp), "%s.tmp", cabinet_index_path());
+            FILE *idx = fopen(idx_tmp, "w");
             c = schedule_build_months(&app->cfg, months, SCHEDULE_MAX_MONTHS, idx);
-            if (idx) { fclose(idx); fprintf(stderr, "[cabinet] index saved\n"); }
+            if (idx) fclose(idx);
+            if (c > 0) {
+                if (rename(idx_tmp, cabinet_index_path()) == 0)
+                    fprintf(stderr, "[cabinet] index saved\n");
+                else
+                    fprintf(stderr, "[cabinet] index rename failed\n");
+            } else {
+                remove(idx_tmp);   /* старый индекс остаётся рабочим */
+            }
             /* Только успешный обход обновляет /tmp/months.dat: иначе сбой
                (c == 0) затирал бы хороший кэш пустым, и до следующего
                удачного обхода жили бы на «заглушках» schedule_months_from_db

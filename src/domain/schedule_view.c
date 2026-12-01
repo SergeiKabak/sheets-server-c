@@ -131,7 +131,9 @@ int sched_week_table(const char *title, int week,
     border(&sb);
 
     for (int day = first; day <= last; day++) {
-        int day_wd = (weekday_of_first + day - 1) % 7;   /* 0 = понедельник */
+        /* 0 = понедельник: weekday_of_first — это 1..7, поэтому сначала
+           вычитаем единицу, иначе «1 октября (чт)» подписывался как «пт» */
+        int day_wd = (weekday_of_first - 1 + day - 1) % 7;
         char day_name[24];
         snprintf(day_name, sizeof(day_name), "%s %d%s", WEEKDAY[day_wd], day,
                  (day == today) ? "*" : "");
